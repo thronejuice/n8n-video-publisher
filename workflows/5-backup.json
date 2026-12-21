@@ -1,0 +1,147 @@
+{
+  "id": "vpBackup00000001",
+  "name": "5 · Backup: สำรอง workflow ขึ้น Drive",
+  "nodes": [
+    {
+      "id": "47f7d793-a985-ac0a-b13b-53232f400280",
+      "name": "ทุกวันอาทิตย์ 03:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                0
+              ],
+              "triggerAtHour": 3,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d7aa4901-d48d-66c4-98e2-ed6081e33c0c",
+      "name": "ดึง workflow ทั้งหมด",
+      "type": "n8n-nodes-base.n8n",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "resource": "workflow",
+        "operation": "getAll",
+        "returnAll": true,
+        "filters": {},
+        "requestOptions": {}
+      },
+      "credentials": {
+        "n8nApi": {
+          "id": "",
+          "name": "n8n account"
+        }
+      }
+    },
+    {
+      "id": "03cca51d-b5c1-05e5-7261-954787bab9e9",
+      "name": "รวมเป็นไฟล์ JSON",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "operation": "toJson",
+        "mode": "once",
+        "options": {
+          "format": true,
+          "fileName": "={{ 'n8n-workflows-' + $now.setZone('Asia/Bangkok').toFormat('yyyy-MM-dd') + '.json' }}"
+        }
+      }
+    },
+    {
+      "id": "006834ad-ce60-7ff7-e30e-5cf74d8981d8",
+      "name": "อัปขึ้น Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "name": "={{ $binary.data.fileName }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.DRIVE_BACKUP_FOLDER_ID }}"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "",
+          "name": "Google Drive account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "ทุกวันอาทิตย์ 03:00": {
+      "main": [
+        [
+          {
+            "node": "ดึง workflow ทั้งหมด",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ดึง workflow ทั้งหมด": {
+      "main": [
+        [
+          {
+            "node": "รวมเป็นไฟล์ JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "รวมเป็นไฟล์ JSON": {
+      "main": [
+        [
+          {
+            "node": "อัปขึ้น Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Bangkok",
+    "errorWorkflow": "vpErrorHandler01"
+  },
+  "pinData": {},
+  "tags": []
+}

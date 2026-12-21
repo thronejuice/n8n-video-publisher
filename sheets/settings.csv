@@ -1,0 +1,16 @@
+key,value,note
+brand_voice,,น้ำเสียงของแบรนด์ เช่น เป็นกันเอง สนุก ไม่ใช้คำหยาบ
+banned_words,,คำที่ห้าม AI ใช้ คั่นด้วยจุลภาค
+fixed_hashtags,,แฮชแท็กที่ต้องมีทุกโพสต์ คั่นด้วยเว้นวรรค เช่น #ร้านเรา #กาแฟ
+caption_batch_size,5,จำนวนคลิปสูงสุดที่ AI เขียนแคปชันต่อรอบ (ทุก 5 นาที)
+yt_privacy,public,public / unlisted / private
+yt_made_for_kids,FALSE,TRUE ถ้าเป็นเนื้อหาสำหรับเด็ก
+yt_category_id,22,หมวด YouTube (22 = People & Blogs)
+ig_share_to_feed,TRUE,ให้ Reels ขึ้นใน Feed ด้วย
+tt_privacy,PUBLIC_TO_EVERYONE,PUBLIC_TO_EVERYONE / MUTUAL_FOLLOW_FRIENDS / FOLLOWER_OF_CREATOR / SELF_ONLY
+tt_disable_comment,FALSE,ปิดคอมเมนต์ TikTok
+tt_disable_duet,FALSE,ปิด Duet
+tt_disable_stitch,FALSE,ปิด Stitch
+max_attempts,3,จำนวนครั้งที่ลองโพสต์ก่อนยอมแพ้
+poll_timeout_minutes,20,เวลารอผลสูงสุดต่อแพลตฟอร์ม (นาที)
+stuck_minutes,120,ถ้าค้างสถานะ posting นานกว่านี้จะถูกตั้งเป็น failed ต้องมากกว่า 3 × poll_timeout_minutes

@@ -1,0 +1,268 @@
+{
+  "id": "vpIntake00000001",
+  "name": "1 · Intake: คลิปใหม่ใน Drive → ชีต",
+  "nodes": [
+    {
+      "id": "ac6e14a2-a0f5-7a33-d18a-3b89597af474",
+      "name": "ทุก 5 นาที",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "1e1936c9-5df4-3000-32e4-1e466b4e2eaf",
+      "name": "ไฟล์ในโฟลเดอร์ inbox",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "resource": "fileFolder",
+        "operation": "search",
+        "searchMethod": "name",
+        "queryString": "",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "mode": "id",
+            "value": "={{ $env.DRIVE_INBOX_FOLDER_ID }}"
+          },
+          "whatToSearch": "files"
+        },
+        "options": {
+          "fields": [
+            "id",
+            "name",
+            "mimeType"
+          ]
+        }
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "id": "8d1b66f7-dfcf-c89a-f64c-f81307db8cb5",
+      "name": "อ่านชีต queue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "queue"
+        },
+        "options": {
+          "outputFormatting": {
+            "values": {
+              "general": "UNFORMATTED_VALUE",
+              "date": "SERIAL_NUMBER"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "4353bc4e-6d9c-90fd-dacc-d2fb99885890",
+      "name": "สร้างแถวใหม่",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== intake.js =====\n// Intake: เปลี่ยนไฟล์วิดีโอใหม่ในโฟลเดอร์ inbox ให้เป็นแถวในชีต queue\n// ตอนรันเทสต์ใน Node ต้องโหลด common.js เอง ส่วนใน n8n ไฟล์ถูกต่อกันใน Code node เดียวอยู่แล้ว\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\nconst VIDEO_MIME_PREFIX = \"video/\";\nconst ROW_ID_SUFFIX_LENGTH = 6;\n\nfunction isVideoFile(file) {\n  return text(file.mimeType).startsWith(VIDEO_MIME_PREFIX);\n}\n\n// id อ่านง่ายสำหรับคน เช่น VID-20261221-a1B2c3 (ท้ายมาจาก Drive file id กันชนกันในวันเดียวกัน)\nfunction makeRowId(driveFileId, nowMs) {\n  const datePart = formatBangkok(nowMs).slice(0, 10).replace(/-/g, \"\");\n  return `VID-${datePart}-${text(driveFileId).slice(-ROW_ID_SUFFIX_LENGTH)}`;\n}\n\nfunction emptyQueueRow() {\n  const row = {};\n  for (const column of QUEUE_COLUMNS) row[column] = \"\";\n  return row;\n}\n\nfunction newQueueRow(file, nowMs) {\n  const row = emptyQueueRow();\n  row.id = makeRowId(file.id, nowMs);\n  row.drive_file_id = file.id;\n  row.file_name = text(file.name);\n  row.yt = true;\n  row.ig = true;\n  row.tt = true;\n  row.status = STATUS.NEW;\n  row.attempts = 0;\n  row.updated_at = formatBangkok(nowMs);\n  return row;\n}\n\n// คืนเฉพาะไฟล์วิดีโอที่ยังไม่มีแถวในชีต เพื่อให้รันซ้ำกี่รอบก็ไม่สร้างแถวซ้ำ\nfunction buildNewRows(files, existingRows, nowMs) {\n  const knownFileIds = new Set((existingRows || []).map((row) => text(row.drive_file_id)));\n  return (files || [])\n    .filter((file) => file && file.id && isVideoFile(file))\n    .filter((file) => !knownFileIds.has(file.id))\n    .map((file) => newQueueRow(file, nowMs));\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = { buildNewRows, makeRowId };\n}\n\n// ===== node =====\nconst files = $('ไฟล์ในโฟลเดอร์ inbox').all().map((item) => item.json);\nconst existing = $('อ่านชีต queue').all().map((item) => item.json).filter((row) => row && row.id);\nreturn buildNewRows(files, existing, Date.now()).map((row) => ({ json: row }));\n"
+      }
+    },
+    {
+      "id": "304c6486-db7f-7ad6-24fc-ad418cc2e0ec",
+      "name": "เพิ่มแถวในชีต",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "queue"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "8d514bf2-cf09-39b0-9cb0-b973157ae45d",
+      "name": "เขียนข้อความแจ้ง",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== notify.js =====\n// ข้อความแจ้งเตือนทาง Telegram (ข้อความล้วน ไม่ใช้ Markdown เพื่อไม่ให้อักขระพิเศษในแคปชันทำให้ส่งพัง)\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\n// Telegram node ส่งแบบ HTML จึงต้อง escape อักขระพิเศษจากแคปชันและชื่อไฟล์\nfunction escapeHtml(value) {\n  return String(value).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n}\n\nfunction intakeMessage(rows) {\n  const lines = rows.map((row) => `• ${row.id}  ${row.file_name}`);\n  return [\n    `📥 พบคลิปใหม่ ${rows.length} คลิป`,\n    ...lines,\n    \"\",\n    \"กรอก brief และ publish_at ในชีต queue แล้ว AI จะเขียนแคปชันให้\",\n  ].join(\"\\n\");\n}\n\nfunction captionMessage(updates) {\n  const ready = updates.filter((update) => update.status === STATUS.REVIEW);\n  const failed = updates.filter((update) => update.status === STATUS.FAILED);\n  const lines = [];\n  if (ready.length) {\n    lines.push(`✍️ แคปชันพร้อมตรวจ ${ready.length} คลิป: ${ready.map((u) => u.id).join(\", \")}`);\n    lines.push(\"ตรวจและแก้ในชีต แล้วเปลี่ยน status เป็น ready\");\n  }\n  for (const update of failed) lines.push(`⚠️ ${update.id} เขียนแคปชันไม่สำเร็จ: ${update.error}`);\n  return lines.join(\"\\n\");\n}\n\nconst OUTCOME_HEADERS = {\n  [STATUS.DONE]: \"✅ โพสต์ครบแล้ว\",\n  [STATUS.READY]: \"🔁 โพสต์ยังไม่ครบ ระบบจะลองใหม่รอบถัดไป\",\n  [STATUS.PARTIAL]: \"⚠️ โพสต์ได้บางแพลตฟอร์ม (ลองครบจำนวนครั้งแล้ว)\",\n  [STATUS.FAILED]: \"❌ โพสต์ไม่สำเร็จ (ลองครบจำนวนครั้งแล้ว)\",\n};\n\nfunction publishMessage(row, finalState) {\n  const { update, attempts, maxAttempts } = finalState;\n  const lines = [`${OUTCOME_HEADERS[update.status]}`, `${row.id}  ${text(row.file_name)}`];\n  for (const key of PLATFORM_KEYS) {\n    const url = update[`${key}_url`] || row[`${key}_url`];\n    if (!isBlank(url)) lines.push(`${PLATFORMS[key].label}: ${url}`);\n  }\n  if (update.error) lines.push(`ปัญหา: ${update.error}`);\n  if (update.status !== STATUS.DONE) lines.push(`ครั้งที่ ${attempts}/${maxAttempts}`);\n  return lines.join(\"\\n\");\n}\n\nfunction problemRowsMessage(updates) {\n  return updates.map((update) => `⚠️ ${update.id} ถูกตั้งเป็น failed: ${update.error}`).join(\"\\n\");\n}\n\nfunction invalidRowMessage(row, reason) {\n  return `⚠️ ${row.id} โพสต์ไม่ได้: ${reason} (ตั้งเป็น failed แล้ว แก้ในชีตแล้วตั้ง ready ใหม่)`;\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    escapeHtml,\n    intakeMessage,\n    captionMessage,\n    publishMessage,\n    problemRowsMessage,\n    invalidRowMessage,\n  };\n}\n\n// ===== node =====\nreturn [{ json: { text: escapeHtml(intakeMessage($('สร้างแถวใหม่').all().map((item) => item.json))) } }];\n"
+      }
+    },
+    {
+      "id": "be7cd815-07b2-f8e0-5c18-5dc587d745d6",
+      "name": "แจ้ง Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "ทุก 5 นาที": {
+      "main": [
+        [
+          {
+            "node": "ไฟล์ในโฟลเดอร์ inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ไฟล์ในโฟลเดอร์ inbox": {
+      "main": [
+        [
+          {
+            "node": "อ่านชีต queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "อ่านชีต queue": {
+      "main": [
+        [
+          {
+            "node": "สร้างแถวใหม่",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "สร้างแถวใหม่": {
+      "main": [
+        [
+          {
+            "node": "เพิ่มแถวในชีต",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "เพิ่มแถวในชีต": {
+      "main": [
+        [
+          {
+            "node": "เขียนข้อความแจ้ง",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "เขียนข้อความแจ้ง": {
+      "main": [
+        [
+          {
+            "node": "แจ้ง Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Bangkok",
+    "errorWorkflow": "vpErrorHandler01"
+  },
+  "pinData": {},
+  "tags": []
+}

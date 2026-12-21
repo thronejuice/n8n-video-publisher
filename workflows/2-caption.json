@@ -1,0 +1,355 @@
+{
+  "id": "vpCaption0000001",
+  "name": "2 · Caption: Claude เขียนแคปชัน",
+  "nodes": [
+    {
+      "id": "bc85285a-9718-49ab-2449-c739928b2443",
+      "name": "ทุก 5 นาที",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a4b855ca-6096-b3e7-2202-6a3d539d2116",
+      "name": "อ่านชีต settings",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "settings"
+        },
+        "options": {
+          "outputFormatting": {
+            "values": {
+              "general": "UNFORMATTED_VALUE",
+              "date": "SERIAL_NUMBER"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "74d62e66-9184-ff90-151c-417296d6f6d8",
+      "name": "อ่านชีต queue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "queue"
+        },
+        "options": {
+          "outputFormatting": {
+            "values": {
+              "general": "UNFORMATTED_VALUE",
+              "date": "SERIAL_NUMBER"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "e6d434a2-63ba-ef06-39df-2aa8fb585a3c",
+      "name": "เลือกแถวและเตรียม request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== caption.js =====\n// Caption: เลือกแถวที่ต้องเขียนแคปชัน สร้าง request ถึง Claude และแปลงผลกลับเป็นข้อมูลสำหรับชีต\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\nconst CLAUDE_MODEL = \"claude-sonnet-5-5\";\nconst CLAUDE_MAX_TOKENS = 4000;\nconst CLAUDE_EFFORT = \"medium\";\nconst DEFAULT_CAPTION_BATCH = 5;\n\n// ขีดจำกัดความยาวของแต่ละแพลตฟอร์ม (นับเป็นตัวอักษร)\nconst LIMITS = {\n  yt_title: 100,\n  yt_description: 5000,\n  ig_caption: 2200,\n  tt_caption: 2200,\n};\nconst SHORTS_TAG = \"#Shorts\";\n\nconst CAPTION_SCHEMA = {\n  type: \"object\",\n  additionalProperties: false,\n  required: [\"yt_title\", \"yt_description\", \"ig_caption\", \"tt_caption\"],\n  properties: {\n    yt_title: { type: \"string\", description: \"ชื่อคลิป YouTube Shorts ไม่เกิน 100 ตัวอักษร\" },\n    yt_description: { type: \"string\", description: \"คำอธิบายคลิป YouTube\" },\n    ig_caption: { type: \"string\", description: \"แคปชัน Instagram Reels พร้อมแฮชแท็ก\" },\n    tt_caption: { type: \"string\", description: \"แคปชัน TikTok พร้อมแฮชแท็ก\" },\n  },\n};\n\nfunction selectRowsForCaption(rows, limit) {\n  const max = limit > 0 ? limit : DEFAULT_CAPTION_BATCH;\n  return (rows || [])\n    .filter((row) => text(row.status) === STATUS.NEW && !isBlank(row.brief))\n    .slice(0, max);\n}\n\nfunction describeBrandRules(settings) {\n  const lines = [];\n  if (!isBlank(settings.brand_voice)) lines.push(`น้ำเสียงของแบรนด์: ${settings.brand_voice}`);\n  if (!isBlank(settings.banned_words)) lines.push(`คำต้องห้าม (ห้ามใช้): ${settings.banned_words}`);\n  if (!isBlank(settings.fixed_hashtags)) {\n    lines.push(`แฮชแท็กประจำ (ระบบจะเติมให้เอง ไม่ต้องใส่ซ้ำ): ${settings.fixed_hashtags}`);\n  }\n  return lines.length ? lines.join(\"\\n\") : \"ไม่มีข้อกำหนดเพิ่มเติม\";\n}\n\n// system prompt คงที่ (ช่วยให้ prompt caching ทำงาน) ส่วนข้อมูลที่เปลี่ยนทุกคลิปอยู่ใน user message\nfunction buildCaptionRequest(row, settings, systemPrompt) {\n  const userMessage = [\n    `ชื่อไฟล์: ${text(row.file_name)}`,\n    `บรีฟคลิป:\\n${text(row.brief)}`,\n    `ข้อกำหนดของแบรนด์:\\n${describeBrandRules(settings)}`,\n  ].join(\"\\n\\n\");\n\n  return {\n    model: CLAUDE_MODEL,\n    max_tokens: CLAUDE_MAX_TOKENS,\n    output_config: {\n      effort: CLAUDE_EFFORT,\n      format: { type: \"json_schema\", schema: CAPTION_SCHEMA },\n    },\n    fallbacks: \"default\",\n    system: systemPrompt,\n    messages: [{ role: \"user\", content: userMessage }],\n  };\n}\n\nfunction firstTextBlock(response) {\n  const blocks = Array.isArray(response && response.content) ? response.content : [];\n  const block = blocks.find((item) => item && item.type === \"text\");\n  return block ? block.text : \"\";\n}\n\n// อ่านคำตอบของ Claude แบบระวัง: เช็ก error, refusal และ max_tokens ก่อนอ่านเนื้อหา\nfunction parseCaptionResponse(response) {\n  if (!response || response.error) {\n    return { ok: false, error: \"เรียก Claude ไม่สำเร็จ ตรวจ API key และยอดเครดิต\" };\n  }\n  if (response.stop_reason === \"refusal\") {\n    return { ok: false, error: \"Claude ปฏิเสธการเขียนแคปชันนี้ ลองปรับบรีฟ\" };\n  }\n  if (response.stop_reason === \"max_tokens\") {\n    return { ok: false, error: \"คำตอบของ Claude ยาวเกินกำหนด ลองย่อบรีฟ\" };\n  }\n  let parsed;\n  try {\n    parsed = JSON.parse(firstTextBlock(response));\n  } catch (parseError) {\n    return { ok: false, error: \"อ่านผลจาก Claude ไม่ได้ (JSON ไม่ถูกต้อง)\" };\n  }\n  const missing = CAPTION_SCHEMA.required.filter((field) => isBlank(parsed[field]));\n  if (missing.length) {\n    return { ok: false, error: `Claude ไม่ได้ส่งช่อง ${missing.join(\", \")}` };\n  }\n  return { ok: true, captions: parsed };\n}\n\nfunction appendIfMissing(body, addition) {\n  const base = text(body);\n  if (isBlank(addition) || base.includes(addition)) return base;\n  return base ? `${base}\\n\\n${addition}` : addition;\n}\n\nfunction appendHashtags(body, hashtags) {\n  let result = text(body);\n  for (const tag of text(hashtags).split(/\\s+/).filter(Boolean)) {\n    result = result.includes(tag) ? result : `${result} ${tag}`.trim();\n  }\n  return result;\n}\n\n// เติม #Shorts และแฮชแท็กประจำ แล้วตัดความยาวให้อยู่ในขีดจำกัด\nfunction finalizeCaptions(captions, settings) {\n  const fixed = text(settings.fixed_hashtags);\n  const ytDescription = appendHashtags(captions.yt_description, fixed);\n  return {\n    yt_title: truncateChars(captions.yt_title, LIMITS.yt_title),\n    yt_description: truncateChars(appendIfMissing(ytDescription, SHORTS_TAG), LIMITS.yt_description),\n    ig_caption: truncateChars(appendHashtags(captions.ig_caption, fixed), LIMITS.ig_caption),\n    tt_caption: truncateChars(appendHashtags(captions.tt_caption, fixed), LIMITS.tt_caption),\n  };\n}\n\n// ข้อมูลที่จะเขียนกลับลงแถวเดิม (จับคู่ด้วยคอลัมน์ id)\nfunction captionRowUpdate(row, result, settings, nowMs) {\n  const update = { id: row.id, updated_at: formatBangkok(nowMs) };\n  if (!result.ok) {\n    update.status = STATUS.FAILED;\n    update.error = result.error;\n    return update;\n  }\n  Object.assign(update, finalizeCaptions(result.captions, settings));\n  update.status = STATUS.REVIEW;\n  update.error = \"\";\n  return update;\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    LIMITS,\n    CLAUDE_MODEL,\n    selectRowsForCaption,\n    buildCaptionRequest,\n    parseCaptionResponse,\n    finalizeCaptions,\n    captionRowUpdate,\n  };\n}\n\n// ===== node =====\nconst SYSTEM_PROMPT = \"คุณเป็นนักเขียนคอนเทนต์โซเชียลมีเดียภาษาไทย หน้าที่ของคุณคือเขียนข้อความประกอบคลิปวิดีโอสั้นแนวตั้ง (9:16) คลิปเดียวกันที่จะโพสต์ 3 ที่: YouTube Shorts, Instagram Reels และ TikTok\\n\\nข้อมูลที่ได้รับในแต่ละครั้ง: ชื่อไฟล์ บรีฟคลิปที่เจ้าของเขียน และข้อกำหนดของแบรนด์ (น้ำเสียง คำต้องห้าม แฮชแท็กประจำ) ถ้ามี\\n\\nเขียนเป็นภาษาไทยทั้งหมด ยกเว้นชื่อเฉพาะหรือคำทับศัพท์ที่คนไทยใช้กันทั่วไป ยึดเนื้อหาตามบรีฟเท่านั้น ห้ามแต่งข้อเท็จจริงที่บรีฟไม่ได้บอก เช่น ราคา โปรโมชัน วันที่ หรือคำรับรองผล ถ้าข้อกำหนดของแบรนด์ระบุน้ำเสียงไว้ ให้ใช้น้ำเสียงนั้น ถ้ามีคำต้องห้าม ห้ามใช้คำเหล่านั้นทุกช่อง ไม่ต้องใส่แฮชแท็กประจำของแบรนด์ เพราะระบบจะเติมให้เอง และไม่ต้องใส่ #Shorts\\n\\nแต่ละแพลตฟอร์มมีผู้ชมและพฤติกรรมต่างกัน จึงเขียนแยกกัน:\\n\\n- yt_title: ชื่อคลิป YouTube สั้น กระชับ ดึงความสนใจในไม่กี่คำแรก ไม่เกิน 70 ตัวอักษร ไม่ใส่แฮชแท็ก\\n- yt_description: คำอธิบาย 2–4 ประโยคที่บอกว่าคลิปนี้เกี่ยวกับอะไรและผู้ชมจะได้อะไร ตามด้วยแฮชแท็กที่เกี่ยวข้อง 3–5 อัน\\n- ig_caption: บรรทัดแรกเป็นประโยคเปิดที่ทำให้อยากดูต่อ ตามด้วยเนื้อหาสั้น ๆ 1–3 บรรทัด และชวนให้ผู้ชมมีส่วนร่วม (คอมเมนต์ บันทึก หรือแชร์) ปิดท้ายด้วยแฮชแท็ก 5–10 อัน ใช้อีโมจิได้พอประมาณ\\n- tt_caption: สั้นและเป็นกันเองกว่าที่อื่น 1–2 บรรทัด ตามด้วยแฮชแท็ก 3–6 อัน\\n\\nตอบเป็น JSON ตาม schema ที่กำหนดเท่านั้น\";\nconst settings = parseSettings($('อ่านชีต settings').all().map((item) => item.json));\nconst rows = selectRowsForCaption($('อ่านชีต queue').all().map((item) => item.json).filter((row) => row && row.id), settingNumber(settings, \"caption_batch_size\", 5));\nreturn rows.map((row) => ({ json: { row, settings, body: buildCaptionRequest(row, settings, SYSTEM_PROMPT) } }));\n"
+      }
+    },
+    {
+      "id": "607d36a5-c5b3-c05d-5afd-b61ac4f6c5e5",
+      "name": "เรียก Claude",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2026-10-21"
+            },
+            {
+              "name": "anthropic-beta",
+              "value": "server-side-fallback-2026-07-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Anthropic API key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "bb64e8f6-c57f-07ce-6331-5f5f8e180a57",
+      "name": "อ่านผลแคปชัน",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== caption.js =====\n// Caption: เลือกแถวที่ต้องเขียนแคปชัน สร้าง request ถึง Claude และแปลงผลกลับเป็นข้อมูลสำหรับชีต\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\nconst CLAUDE_MODEL = \"claude-sonnet-5-5\";\nconst CLAUDE_MAX_TOKENS = 4000;\nconst CLAUDE_EFFORT = \"medium\";\nconst DEFAULT_CAPTION_BATCH = 5;\n\n// ขีดจำกัดความยาวของแต่ละแพลตฟอร์ม (นับเป็นตัวอักษร)\nconst LIMITS = {\n  yt_title: 100,\n  yt_description: 5000,\n  ig_caption: 2200,\n  tt_caption: 2200,\n};\nconst SHORTS_TAG = \"#Shorts\";\n\nconst CAPTION_SCHEMA = {\n  type: \"object\",\n  additionalProperties: false,\n  required: [\"yt_title\", \"yt_description\", \"ig_caption\", \"tt_caption\"],\n  properties: {\n    yt_title: { type: \"string\", description: \"ชื่อคลิป YouTube Shorts ไม่เกิน 100 ตัวอักษร\" },\n    yt_description: { type: \"string\", description: \"คำอธิบายคลิป YouTube\" },\n    ig_caption: { type: \"string\", description: \"แคปชัน Instagram Reels พร้อมแฮชแท็ก\" },\n    tt_caption: { type: \"string\", description: \"แคปชัน TikTok พร้อมแฮชแท็ก\" },\n  },\n};\n\nfunction selectRowsForCaption(rows, limit) {\n  const max = limit > 0 ? limit : DEFAULT_CAPTION_BATCH;\n  return (rows || [])\n    .filter((row) => text(row.status) === STATUS.NEW && !isBlank(row.brief))\n    .slice(0, max);\n}\n\nfunction describeBrandRules(settings) {\n  const lines = [];\n  if (!isBlank(settings.brand_voice)) lines.push(`น้ำเสียงของแบรนด์: ${settings.brand_voice}`);\n  if (!isBlank(settings.banned_words)) lines.push(`คำต้องห้าม (ห้ามใช้): ${settings.banned_words}`);\n  if (!isBlank(settings.fixed_hashtags)) {\n    lines.push(`แฮชแท็กประจำ (ระบบจะเติมให้เอง ไม่ต้องใส่ซ้ำ): ${settings.fixed_hashtags}`);\n  }\n  return lines.length ? lines.join(\"\\n\") : \"ไม่มีข้อกำหนดเพิ่มเติม\";\n}\n\n// system prompt คงที่ (ช่วยให้ prompt caching ทำงาน) ส่วนข้อมูลที่เปลี่ยนทุกคลิปอยู่ใน user message\nfunction buildCaptionRequest(row, settings, systemPrompt) {\n  const userMessage = [\n    `ชื่อไฟล์: ${text(row.file_name)}`,\n    `บรีฟคลิป:\\n${text(row.brief)}`,\n    `ข้อกำหนดของแบรนด์:\\n${describeBrandRules(settings)}`,\n  ].join(\"\\n\\n\");\n\n  return {\n    model: CLAUDE_MODEL,\n    max_tokens: CLAUDE_MAX_TOKENS,\n    output_config: {\n      effort: CLAUDE_EFFORT,\n      format: { type: \"json_schema\", schema: CAPTION_SCHEMA },\n    },\n    fallbacks: \"default\",\n    system: systemPrompt,\n    messages: [{ role: \"user\", content: userMessage }],\n  };\n}\n\nfunction firstTextBlock(response) {\n  const blocks = Array.isArray(response && response.content) ? response.content : [];\n  const block = blocks.find((item) => item && item.type === \"text\");\n  return block ? block.text : \"\";\n}\n\n// อ่านคำตอบของ Claude แบบระวัง: เช็ก error, refusal และ max_tokens ก่อนอ่านเนื้อหา\nfunction parseCaptionResponse(response) {\n  if (!response || response.error) {\n    return { ok: false, error: \"เรียก Claude ไม่สำเร็จ ตรวจ API key และยอดเครดิต\" };\n  }\n  if (response.stop_reason === \"refusal\") {\n    return { ok: false, error: \"Claude ปฏิเสธการเขียนแคปชันนี้ ลองปรับบรีฟ\" };\n  }\n  if (response.stop_reason === \"max_tokens\") {\n    return { ok: false, error: \"คำตอบของ Claude ยาวเกินกำหนด ลองย่อบรีฟ\" };\n  }\n  let parsed;\n  try {\n    parsed = JSON.parse(firstTextBlock(response));\n  } catch (parseError) {\n    return { ok: false, error: \"อ่านผลจาก Claude ไม่ได้ (JSON ไม่ถูกต้อง)\" };\n  }\n  const missing = CAPTION_SCHEMA.required.filter((field) => isBlank(parsed[field]));\n  if (missing.length) {\n    return { ok: false, error: `Claude ไม่ได้ส่งช่อง ${missing.join(\", \")}` };\n  }\n  return { ok: true, captions: parsed };\n}\n\nfunction appendIfMissing(body, addition) {\n  const base = text(body);\n  if (isBlank(addition) || base.includes(addition)) return base;\n  return base ? `${base}\\n\\n${addition}` : addition;\n}\n\nfunction appendHashtags(body, hashtags) {\n  let result = text(body);\n  for (const tag of text(hashtags).split(/\\s+/).filter(Boolean)) {\n    result = result.includes(tag) ? result : `${result} ${tag}`.trim();\n  }\n  return result;\n}\n\n// เติม #Shorts และแฮชแท็กประจำ แล้วตัดความยาวให้อยู่ในขีดจำกัด\nfunction finalizeCaptions(captions, settings) {\n  const fixed = text(settings.fixed_hashtags);\n  const ytDescription = appendHashtags(captions.yt_description, fixed);\n  return {\n    yt_title: truncateChars(captions.yt_title, LIMITS.yt_title),\n    yt_description: truncateChars(appendIfMissing(ytDescription, SHORTS_TAG), LIMITS.yt_description),\n    ig_caption: truncateChars(appendHashtags(captions.ig_caption, fixed), LIMITS.ig_caption),\n    tt_caption: truncateChars(appendHashtags(captions.tt_caption, fixed), LIMITS.tt_caption),\n  };\n}\n\n// ข้อมูลที่จะเขียนกลับลงแถวเดิม (จับคู่ด้วยคอลัมน์ id)\nfunction captionRowUpdate(row, result, settings, nowMs) {\n  const update = { id: row.id, updated_at: formatBangkok(nowMs) };\n  if (!result.ok) {\n    update.status = STATUS.FAILED;\n    update.error = result.error;\n    return update;\n  }\n  Object.assign(update, finalizeCaptions(result.captions, settings));\n  update.status = STATUS.REVIEW;\n  update.error = \"\";\n  return update;\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    LIMITS,\n    CLAUDE_MODEL,\n    selectRowsForCaption,\n    buildCaptionRequest,\n    parseCaptionResponse,\n    finalizeCaptions,\n    captionRowUpdate,\n  };\n}\n\n// ===== node =====\n// HTTP node คืนผลตามลำดับ item ที่ส่งเข้า จึงจับคู่ด้วย index\nconst requests = $('เลือกแถวและเตรียม request').all();\nconst now = Date.now();\nreturn $input.all().map((item, index) => {\n  const { row, settings } = requests[index].json;\n  return { json: captionRowUpdate(row, parseCaptionResponse(item.json), settings, now) };\n});\n"
+      }
+    },
+    {
+      "id": "d61364db-cfa8-e031-a616-bb42245a9572",
+      "name": "บันทึกแคปชันลงชีต",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "queue"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "78f69652-7ae6-beeb-1b1e-4f9405eb9837",
+      "name": "เขียนข้อความแจ้ง",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== notify.js =====\n// ข้อความแจ้งเตือนทาง Telegram (ข้อความล้วน ไม่ใช้ Markdown เพื่อไม่ให้อักขระพิเศษในแคปชันทำให้ส่งพัง)\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\n// Telegram node ส่งแบบ HTML จึงต้อง escape อักขระพิเศษจากแคปชันและชื่อไฟล์\nfunction escapeHtml(value) {\n  return String(value).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n}\n\nfunction intakeMessage(rows) {\n  const lines = rows.map((row) => `• ${row.id}  ${row.file_name}`);\n  return [\n    `📥 พบคลิปใหม่ ${rows.length} คลิป`,\n    ...lines,\n    \"\",\n    \"กรอก brief และ publish_at ในชีต queue แล้ว AI จะเขียนแคปชันให้\",\n  ].join(\"\\n\");\n}\n\nfunction captionMessage(updates) {\n  const ready = updates.filter((update) => update.status === STATUS.REVIEW);\n  const failed = updates.filter((update) => update.status === STATUS.FAILED);\n  const lines = [];\n  if (ready.length) {\n    lines.push(`✍️ แคปชันพร้อมตรวจ ${ready.length} คลิป: ${ready.map((u) => u.id).join(\", \")}`);\n    lines.push(\"ตรวจและแก้ในชีต แล้วเปลี่ยน status เป็น ready\");\n  }\n  for (const update of failed) lines.push(`⚠️ ${update.id} เขียนแคปชันไม่สำเร็จ: ${update.error}`);\n  return lines.join(\"\\n\");\n}\n\nconst OUTCOME_HEADERS = {\n  [STATUS.DONE]: \"✅ โพสต์ครบแล้ว\",\n  [STATUS.READY]: \"🔁 โพสต์ยังไม่ครบ ระบบจะลองใหม่รอบถัดไป\",\n  [STATUS.PARTIAL]: \"⚠️ โพสต์ได้บางแพลตฟอร์ม (ลองครบจำนวนครั้งแล้ว)\",\n  [STATUS.FAILED]: \"❌ โพสต์ไม่สำเร็จ (ลองครบจำนวนครั้งแล้ว)\",\n};\n\nfunction publishMessage(row, finalState) {\n  const { update, attempts, maxAttempts } = finalState;\n  const lines = [`${OUTCOME_HEADERS[update.status]}`, `${row.id}  ${text(row.file_name)}`];\n  for (const key of PLATFORM_KEYS) {\n    const url = update[`${key}_url`] || row[`${key}_url`];\n    if (!isBlank(url)) lines.push(`${PLATFORMS[key].label}: ${url}`);\n  }\n  if (update.error) lines.push(`ปัญหา: ${update.error}`);\n  if (update.status !== STATUS.DONE) lines.push(`ครั้งที่ ${attempts}/${maxAttempts}`);\n  return lines.join(\"\\n\");\n}\n\nfunction problemRowsMessage(updates) {\n  return updates.map((update) => `⚠️ ${update.id} ถูกตั้งเป็น failed: ${update.error}`).join(\"\\n\");\n}\n\nfunction invalidRowMessage(row, reason) {\n  return `⚠️ ${row.id} โพสต์ไม่ได้: ${reason} (ตั้งเป็น failed แล้ว แก้ในชีตแล้วตั้ง ready ใหม่)`;\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    escapeHtml,\n    intakeMessage,\n    captionMessage,\n    publishMessage,\n    problemRowsMessage,\n    invalidRowMessage,\n  };\n}\n\n// ===== node =====\nreturn [{ json: { text: escapeHtml(captionMessage($('อ่านผลแคปชัน').all().map((item) => item.json))) } }];\n"
+      }
+    },
+    {
+      "id": "650f2577-7fb4-bd13-8cf9-bb59e787f4e6",
+      "name": "แจ้ง Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "ทุก 5 นาที": {
+      "main": [
+        [
+          {
+            "node": "อ่านชีต settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "อ่านชีต settings": {
+      "main": [
+        [
+          {
+            "node": "อ่านชีต queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "อ่านชีต queue": {
+      "main": [
+        [
+          {
+            "node": "เลือกแถวและเตรียม request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "เลือกแถวและเตรียม request": {
+      "main": [
+        [
+          {
+            "node": "เรียก Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "เรียก Claude": {
+      "main": [
+        [
+          {
+            "node": "อ่านผลแคปชัน",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "อ่านผลแคปชัน": {
+      "main": [
+        [
+          {
+            "node": "บันทึกแคปชันลงชีต",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "บันทึกแคปชันลงชีต": {
+      "main": [
+        [
+          {
+            "node": "เขียนข้อความแจ้ง",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "เขียนข้อความแจ้ง": {
+      "main": [
+        [
+          {
+            "node": "แจ้ง Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Bangkok",
+    "errorWorkflow": "vpErrorHandler01"
+  },
+  "pinData": {},
+  "tags": []
+}
