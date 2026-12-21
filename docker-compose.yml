@@ -1,0 +1,34 @@
+# n8n สำหรับรันบนเครื่องตัวเอง เปิดได้ที่ http://localhost:5678 เท่านั้น (ไม่เปิดออกอินเทอร์เน็ต)
+# เวอร์ชันถูกล็อกไว้ที่รุ่นที่ทดสอบ workflow แล้ว ถ้าจะอัปเกรดให้รัน test/e2e/run.sh กับรุ่นใหม่ก่อน
+services:
+  n8n:
+    image: n8nio/n8n:3.6.8
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    env_file: .env
+    environment:
+      - GENERIC_TIMEZONE=Asia/Bangkok
+      - TZ=Asia/Bangkok
+      # Docker บน Ubuntu ปิด IPv6 ใน container เป็นค่าเริ่มต้น ถ้าไม่ตั้งค่านี้ n8n จะ crash ตอนเริ่ม
+      - N8N_LISTEN_ADDRESS=0.0.0.0
+      - N8N_HOST=localhost
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:5678/
+      # เปิดใช้ cookie แบบไม่ใช้ HTTPS ได้ เพราะเข้าใช้จาก localhost เท่านั้น
+      - N8N_SECURE_COOKIE=false
+      # workflow อ่านค่า SHEET_ID, โฟลเดอร์ Drive ฯลฯ จาก .env ผ่าน $env
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      # เก็บไฟล์วิดีโอระหว่างทำงานลงดิสก์ ไม่ใช่ใน RAM
+      - N8N_DEFAULT_BINARY_DATA_MODE=filesystem
+      # ลบประวัติการรันที่เก่ากว่า 14 วัน กันดิสก์เต็ม
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=336
+      - N8N_DIAGNOSTICS_ENABLED=false
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/import:ro
+
+volumes:
+  n8n_data:

@@ -1,0 +1,13 @@
+{
+  "name": "n8n-video-publisher",
+  "version": "1.0.0",
+  "private": true,
+  "description": "n8n workflows ที่โพสต์คลิปสั้นไป YouTube Shorts, Instagram Reels และ TikTok ผ่าน Upload-Post",
+  "scripts": {
+    "build": "node scripts/build-workflows.mjs",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

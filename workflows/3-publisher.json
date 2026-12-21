@@ -1,0 +1,1549 @@
+{
+  "id": "vpPublisher00001",
+  "name": "3 · Publisher: โพสต์คลิปที่ถึงเวลา",
+  "nodes": [
+    {
+      "id": "143366ea-5478-5270-5b08-8475b09a9d95",
+      "name": "ทุก 15 นาที",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "91f2c17a-e990-810e-116d-5e555ceea705",
+      "name": "อ่านชีต settings",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "settings"
+        },
+        "options": {
+          "outputFormatting": {
+            "values": {
+              "general": "UNFORMATTED_VALUE",
+              "date": "SERIAL_NUMBER"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "f8d2eb59-58c9-2dbd-13a1-5d71bb216447",
+      "name": "อ่านชีต queue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "queue"
+        },
+        "options": {
+          "outputFormatting": {
+            "values": {
+              "general": "UNFORMATTED_VALUE",
+              "date": "SERIAL_NUMBER"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "64e577e2-f533-58aa-cd51-f64942c49073",
+      "name": "หาแถวที่มีปัญหา",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== publish.js =====\n// Publisher: เลือกคลิปที่ถึงเวลา เตรียมข้อมูลส่ง Upload-Post อ่านผล และสรุปสถานะสุดท้ายของแถว\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\nconst DEFAULT_MAX_ATTEMPTS = 3;\n// ต้องนานกว่าเวลารอผลสูงสุดของทั้ง 3 แพลตฟอร์มรวมกัน (3 × poll_timeout_minutes) ไม่งั้นจะจับแถวที่ยังทำงานอยู่\nconst DEFAULT_STUCK_MINUTES = 120;\nconst DEFAULT_POLL_TIMEOUT_MINUTES = 20;\n// url ที่ขึ้นต้นด้วยค่านี้ = โพสต์แล้วแต่ Upload-Post ไม่ส่งลิงก์กลับมา (ใส่ไว้กันการโพสต์ซ้ำ)\nconst PLACEHOLDER_URL_PREFIX = \"upload-post:\";\n\n// สถานะสุดท้ายของงานอัปโหลด อ้างอิงจาก n8n-nodes-upload-post (TERMINAL_UPLOAD_STATUSES)\nconst UPLOAD_SUCCESS_STATUSES = [\"completed\"];\nconst UPLOAD_FAILURE_STATUSES = [\"failed\", \"error\", \"retryable\", \"not_found\", \"rejected\", \"withdrawn\", \"expired\"];\nconst UPLOAD_OTHER_FINAL_STATUSES = [\"scheduled\", \"pending_approval\", \"draft\"];\n\n// ---------- เลือกแถว ----------\n\nfunction isDue(row, nowMs) {\n  const publishAt = parseBangkokTime(row.publish_at);\n  return Number.isFinite(publishAt) && publishAt <= nowMs;\n}\n\n// คืนแถว ready ที่ถึงเวลาเร็วที่สุด 1 แถว และรายการแถว ready ที่กรอก publish_at ผิดรูปแบบ\nfunction findDueRow(rows, nowMs) {\n  const readyRows = (rows || []).filter((row) => text(row.status) === STATUS.READY);\n  const invalid = readyRows.filter(\n    (row) => !isBlank(row.publish_at) && !Number.isFinite(parseBangkokTime(row.publish_at)),\n  );\n  const due = readyRows\n    .filter((row) => isDue(row, nowMs))\n    .sort((a, b) => parseBangkokTime(a.publish_at) - parseBangkokTime(b.publish_at));\n  return { row: due[0] || null, invalid };\n}\n\n// แถวที่ค้างสถานะ posting นานผิดปกติ (เช่น เครื่องดับกลางคัน) ต้องให้คนตรวจ ไม่โพสต์ซ้ำอัตโนมัติ\nfunction findStuckRows(rows, nowMs, stuckMinutes) {\n  const limitMs = (stuckMinutes || DEFAULT_STUCK_MINUTES) * MINUTE_MS;\n  return (rows || []).filter((row) => {\n    if (text(row.status) !== STATUS.POSTING) return false;\n    const updatedAt = parseBangkokTime(row.updated_at);\n    return Number.isFinite(updatedAt) && nowMs - updatedAt > limitMs;\n  });\n}\n\n// แพลตฟอร์มที่ติ๊กไว้และยังไม่มีลิงก์ (ข้ามแพลตฟอร์มที่โพสต์สำเร็จแล้วเสมอ)\nfunction platformsToPost(row) {\n  return PLATFORM_KEYS.filter((key) => toBool(row[key]) && isBlank(row[`${key}_url`]));\n}\n\nconst REQUIRED_TEXT_BY_PLATFORM = {\n  yt: [\"yt_title\", \"yt_description\"],\n  ig: [\"ig_caption\"],\n  tt: [\"tt_caption\"],\n};\n\nfunction validateForPublish(row, platformKeys) {\n  if (isBlank(row.drive_file_id)) return \"ไม่มี drive_file_id\";\n  if (!PLATFORM_KEYS.some((key) => toBool(row[key]))) return \"ไม่ได้ติ๊กแพลตฟอร์มใดเลย\";\n  for (const key of platformKeys) {\n    const missing = REQUIRED_TEXT_BY_PLATFORM[key].filter((column) => isBlank(row[column]));\n    if (missing.length) return `ช่อง ${missing.join(\", \")} ว่าง`;\n  }\n  return \"\";\n}\n\n// ตั้งแถวที่มีปัญหาเป็น failed ครั้งเดียว เพื่อไม่ให้แจ้งเตือนซ้ำทุก 15 นาที\nfunction problemRowUpdates(invalidRows, stuckRows, nowMs) {\n  const updatedAt = formatBangkok(nowMs);\n  const invalid = invalidRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"publish_at อ่านไม่ออก ใช้รูปแบบ YYYY-MM-DD HH:mm แล้วตั้ง status เป็น ready ใหม่\",\n    updated_at: updatedAt,\n  }));\n  const stuck = stuckRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"ค้างสถานะ posting ตรวจใน Upload-Post ก่อน แล้วค่อยตั้ง ready ใหม่ (แพลตฟอร์มที่มีลิงก์แล้วจะไม่ถูกโพสต์ซ้ำ)\",\n    updated_at: updatedAt,\n  }));\n  return invalid.concat(stuck);\n}\n\nfunction lockRowUpdate(row, nowMs) {\n  return {\n    id: row.id,\n    status: STATUS.POSTING,\n    attempts: toInt(row.attempts) + 1,\n    updated_at: formatBangkok(nowMs),\n  };\n}\n\n// ---------- ข้อมูลที่ส่งให้ Upload-Post ----------\n// ชื่อฟิลด์อ้างอิงจาก SDK ทางการ (npm: upload-post) ฟังก์ชัน upload() และ _addXxxParams()\n\nfunction youtubeFields(row, settings) {\n  return {\n    title: text(row.yt_title),\n    description: text(row.yt_description),\n    privacyStatus: settings.yt_privacy || \"public\",\n    selfDeclaredMadeForKids: String(settingBool(settings, \"yt_made_for_kids\", false)),\n    categoryId: settings.yt_category_id || \"22\",\n  };\n}\n\nfunction instagramFields(row, settings) {\n  return {\n    title: text(row.ig_caption),\n    media_type: \"REELS\",\n    share_to_feed: String(settingBool(settings, \"ig_share_to_feed\", true)),\n  };\n}\n\nfunction tiktokFields(row, settings) {\n  return {\n    title: text(row.tt_caption),\n    privacy_level: settings.tt_privacy || \"PUBLIC_TO_EVERYONE\",\n    disable_comment: String(settingBool(settings, \"tt_disable_comment\", false)),\n    disable_duet: String(settingBool(settings, \"tt_disable_duet\", false)),\n    disable_stitch: String(settingBool(settings, \"tt_disable_stitch\", false)),\n  };\n}\n\nconst FIELD_BUILDERS = { yt: youtubeFields, ig: instagramFields, tt: tiktokFields };\n\n// 1 item ต่อ 1 แพลตฟอร์ม เพื่อให้แต่ละแพลตฟอร์มสำเร็จหรือล้มเหลวแยกกันได้\nfunction buildUploadJob(key, row, settings) {\n  return {\n    key,\n    platform: PLATFORMS[key].name,\n    label: PLATFORMS[key].label,\n    // attempts ทำให้ key เปลี่ยนเมื่อเราตั้งใจลองใหม่ แต่ซ้ำกันถ้า n8n ส่ง request เดิมซ้ำ\n    idempotency_key: `${row.id}-${key}-${toInt(row.attempts)}`,\n    fields: FIELD_BUILDERS[key](row, settings),\n  };\n}\n\n// ---------- อ่านผลจาก Upload-Post ----------\n\nfunction pickFirst(...values) {\n  return values.find((value) => !isBlank(value)) || \"\";\n}\n\n// รูปแบบผลรายแพลตฟอร์มในคำตอบของ Upload-Post ยังไม่มีเอกสารยืนยัน จึงหาหลายตำแหน่งที่เป็นไปได้\nfunction findPlatformResult(response, platformName) {\n  if (!response || typeof response !== \"object\") return null;\n  const data = response.data && typeof response.data === \"object\" ? response.data : {};\n  const keyed = [response.results, data.results, response.result, data.result];\n  for (const container of keyed) {\n    if (container && !Array.isArray(container) && container[platformName]) return container[platformName];\n  }\n  const lists = [data.platforms, response.platforms, response.results, data.results];\n  for (const list of lists) {\n    if (!Array.isArray(list)) continue;\n    const match = list.find((item) => item && (item.name === platformName || item.platform === platformName));\n    if (match) return match;\n  }\n  return null;\n}\n\nfunction resultUrl(result) {\n  if (!result) return \"\";\n  return pickFirst(result.url, result.post_url, result.platform_post_url, result.permalink);\n}\n\nfunction resultError(result) {\n  if (!result) return \"\";\n  return pickFirst(result.error, result.error_message, result.success === false ? result.message : \"\");\n}\n\nfunction uploadStatus(response) {\n  const data = response && response.data && typeof response.data === \"object\" ? response.data : {};\n  return text(pickFirst(response && response.status, data.status)).toLowerCase();\n}\n\nfunction placeholderUrl(requestId) {\n  return `${PLACEHOLDER_URL_PREFIX}${text(requestId) || \"unknown\"}`;\n}\n\nfunction success(url, requestId) {\n  return { finished: true, ok: true, url: url || placeholderUrl(requestId), error: \"\" };\n}\n\nfunction failure(message) {\n  return { finished: true, ok: false, url: \"\", error: message };\n}\n\n// ตีความคำตอบแรกตอนส่งไฟล์: ได้ request_id ไปรอผล หรือรู้ผลทันที\nfunction interpretUploadResponse(response, platformName) {\n  if (!response || response.error) {\n    const message = response && response.error && (response.error.message || response.error);\n    return { ...failure(`ส่งไฟล์ไม่สำเร็จ: ${text(message) || \"ไม่ทราบสาเหตุ\"}`), requestId: \"\" };\n  }\n  const requestId = text(response.request_id);\n  const immediate = findPlatformResult(response, platformName);\n  if (immediate) return { ...evaluateResult(immediate, requestId), requestId };\n  if (requestId) return { finished: false, ok: false, url: \"\", error: \"\", requestId };\n  if (response.success === false) {\n    return { ...failure(`Upload-Post ตอบว่าไม่สำเร็จ: ${text(response.message)}`), requestId: \"\" };\n  }\n  return { ...failure(\"Upload-Post ไม่ส่ง request_id กลับมา\"), requestId: \"\" };\n}\n\nfunction evaluateResult(result, requestId) {\n  const error = resultError(result);\n  if (result.success === false || error) return failure(error || \"แพลตฟอร์มปฏิเสธโพสต์\");\n  return success(resultUrl(result), requestId);\n}\n\n// ตีความผลการเช็กสถานะแต่ละรอบ; finished=false หมายถึงให้รอแล้วถามใหม่\nfunction evaluateStatus(response, platformName, requestId, elapsedMs, timeoutMinutes) {\n  const status = uploadStatus(response);\n  const result = findPlatformResult(response, platformName);\n\n  if (UPLOAD_SUCCESS_STATUSES.includes(status)) {\n    return result ? evaluateResult(result, requestId) : success(\"\", requestId);\n  }\n  if (UPLOAD_FAILURE_STATUSES.includes(status)) {\n    return failure(resultError(result) || `Upload-Post รายงานสถานะ ${status}`);\n  }\n  if (UPLOAD_OTHER_FINAL_STATUSES.includes(status)) {\n    // ไม่ควรเกิดเพราะเราไม่ได้ตั้งเวลาใน Upload-Post; ใส่ลิงก์สำรองไว้กันโพสต์ซ้ำ แล้วแจ้งให้คนตรวจ\n    return { ...success(\"\", requestId), error: `สถานะไม่คาดคิด: ${status} ตรวจใน Upload-Post` };\n  }\n  const timeoutMs = (timeoutMinutes || DEFAULT_POLL_TIMEOUT_MINUTES) * MINUTE_MS;\n  if (elapsedMs >= timeoutMs) {\n    // ไม่รู้ผลแน่ชัด: ถือว่าอาจโพสต์ไปแล้ว เพื่อไม่ให้ระบบโพสต์ซ้ำเอง\n    return { ...success(\"\", requestId), error: \"หมดเวลารอผล ตรวจใน Upload-Post ด้วยตัวเอง\" };\n  }\n  return { finished: false, ok: false, url: \"\", error: \"\" };\n}\n\n// ---------- สรุปผลทั้งแถว ----------\n\nfunction outcomeFor(remaining, hasAnyUrl, attempts, maxAttempts) {\n  if (remaining.length === 0) return STATUS.DONE;\n  if (attempts < maxAttempts) return STATUS.READY;\n  return hasAnyUrl ? STATUS.PARTIAL : STATUS.FAILED;\n}\n\n// results: [{ key, ok, url, error }] ของรอบนี้; คืนข้อมูลที่จะเขียนลงชีตและผลสรุป\nfunction computeFinalState(row, results, maxAttempts, nowMs) {\n  const update = { id: row.id, updated_at: formatBangkok(nowMs) };\n  const merged = { ...row };\n  const errors = [];\n\n  for (const result of results || []) {\n    if (result.ok) {\n      update[`${result.key}_url`] = result.url;\n      merged[`${result.key}_url`] = result.url;\n    }\n    if (result.error) errors.push(`${PLATFORMS[result.key].label}: ${result.error}`);\n  }\n\n  const remaining = platformsToPost(merged);\n  const hasAnyUrl = PLATFORM_KEYS.some((key) => !isBlank(merged[`${key}_url`]));\n  const attempts = toInt(row.attempts);\n  const limit = maxAttempts || DEFAULT_MAX_ATTEMPTS;\n\n  update.status = outcomeFor(remaining, hasAnyUrl, attempts, limit);\n  update.error = errors.join(\" | \");\n  return { update, remaining, attempts, maxAttempts: limit };\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    PLACEHOLDER_URL_PREFIX,\n    findDueRow,\n    findStuckRows,\n    platformsToPost,\n    validateForPublish,\n    problemRowUpdates,\n    lockRowUpdate,\n    buildUploadJob,\n    findPlatformResult,\n    interpretUploadResponse,\n    evaluateStatus,\n    computeFinalState,\n  };\n}\n\n// ===== node =====\nconst settings = parseSettings($('อ่านชีต settings').all().map((item) => item.json));\nconst rows = $('อ่านชีต queue').all().map((item) => item.json).filter((row) => row && row.id);\nconst now = Date.now();\nconst { invalid } = findDueRow(rows, now);\nconst stuck = findStuckRows(rows, now, settingNumber(settings, \"stuck_minutes\", 120));\nreturn problemRowUpdates(invalid, stuck, now).map((update) => ({ json: update }));\n"
+      }
+    },
+    {
+      "id": "015e2d06-0a6d-e917-b227-d3cfae2b431f",
+      "name": "ตั้งแถวมีปัญหาเป็น failed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "queue"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "1d181a61-f541-9db2-85a7-7a3dfca1e0db",
+      "name": "ข้อความแถวมีปัญหา",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== notify.js =====\n// ข้อความแจ้งเตือนทาง Telegram (ข้อความล้วน ไม่ใช้ Markdown เพื่อไม่ให้อักขระพิเศษในแคปชันทำให้ส่งพัง)\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\n// Telegram node ส่งแบบ HTML จึงต้อง escape อักขระพิเศษจากแคปชันและชื่อไฟล์\nfunction escapeHtml(value) {\n  return String(value).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n}\n\nfunction intakeMessage(rows) {\n  const lines = rows.map((row) => `• ${row.id}  ${row.file_name}`);\n  return [\n    `📥 พบคลิปใหม่ ${rows.length} คลิป`,\n    ...lines,\n    \"\",\n    \"กรอก brief และ publish_at ในชีต queue แล้ว AI จะเขียนแคปชันให้\",\n  ].join(\"\\n\");\n}\n\nfunction captionMessage(updates) {\n  const ready = updates.filter((update) => update.status === STATUS.REVIEW);\n  const failed = updates.filter((update) => update.status === STATUS.FAILED);\n  const lines = [];\n  if (ready.length) {\n    lines.push(`✍️ แคปชันพร้อมตรวจ ${ready.length} คลิป: ${ready.map((u) => u.id).join(\", \")}`);\n    lines.push(\"ตรวจและแก้ในชีต แล้วเปลี่ยน status เป็น ready\");\n  }\n  for (const update of failed) lines.push(`⚠️ ${update.id} เขียนแคปชันไม่สำเร็จ: ${update.error}`);\n  return lines.join(\"\\n\");\n}\n\nconst OUTCOME_HEADERS = {\n  [STATUS.DONE]: \"✅ โพสต์ครบแล้ว\",\n  [STATUS.READY]: \"🔁 โพสต์ยังไม่ครบ ระบบจะลองใหม่รอบถัดไป\",\n  [STATUS.PARTIAL]: \"⚠️ โพสต์ได้บางแพลตฟอร์ม (ลองครบจำนวนครั้งแล้ว)\",\n  [STATUS.FAILED]: \"❌ โพสต์ไม่สำเร็จ (ลองครบจำนวนครั้งแล้ว)\",\n};\n\nfunction publishMessage(row, finalState) {\n  const { update, attempts, maxAttempts } = finalState;\n  const lines = [`${OUTCOME_HEADERS[update.status]}`, `${row.id}  ${text(row.file_name)}`];\n  for (const key of PLATFORM_KEYS) {\n    const url = update[`${key}_url`] || row[`${key}_url`];\n    if (!isBlank(url)) lines.push(`${PLATFORMS[key].label}: ${url}`);\n  }\n  if (update.error) lines.push(`ปัญหา: ${update.error}`);\n  if (update.status !== STATUS.DONE) lines.push(`ครั้งที่ ${attempts}/${maxAttempts}`);\n  return lines.join(\"\\n\");\n}\n\nfunction problemRowsMessage(updates) {\n  return updates.map((update) => `⚠️ ${update.id} ถูกตั้งเป็น failed: ${update.error}`).join(\"\\n\");\n}\n\nfunction invalidRowMessage(row, reason) {\n  return `⚠️ ${row.id} โพสต์ไม่ได้: ${reason} (ตั้งเป็น failed แล้ว แก้ในชีตแล้วตั้ง ready ใหม่)`;\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    escapeHtml,\n    intakeMessage,\n    captionMessage,\n    publishMessage,\n    problemRowsMessage,\n    invalidRowMessage,\n  };\n}\n\n// ===== node =====\nreturn [{ json: { text: escapeHtml(problemRowsMessage($('หาแถวที่มีปัญหา').all().map((item) => item.json))) } }];\n"
+      }
+    },
+    {
+      "id": "91a74c06-ea01-4b4b-0335-a7cbefcbc74d",
+      "name": "แจ้งแถวมีปัญหา",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "id": "bdea4362-6e26-5dd1-fe9a-038aa58d7c7a",
+      "name": "เลือกคลิปที่ถึงเวลา",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== publish.js =====\n// Publisher: เลือกคลิปที่ถึงเวลา เตรียมข้อมูลส่ง Upload-Post อ่านผล และสรุปสถานะสุดท้ายของแถว\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\nconst DEFAULT_MAX_ATTEMPTS = 3;\n// ต้องนานกว่าเวลารอผลสูงสุดของทั้ง 3 แพลตฟอร์มรวมกัน (3 × poll_timeout_minutes) ไม่งั้นจะจับแถวที่ยังทำงานอยู่\nconst DEFAULT_STUCK_MINUTES = 120;\nconst DEFAULT_POLL_TIMEOUT_MINUTES = 20;\n// url ที่ขึ้นต้นด้วยค่านี้ = โพสต์แล้วแต่ Upload-Post ไม่ส่งลิงก์กลับมา (ใส่ไว้กันการโพสต์ซ้ำ)\nconst PLACEHOLDER_URL_PREFIX = \"upload-post:\";\n\n// สถานะสุดท้ายของงานอัปโหลด อ้างอิงจาก n8n-nodes-upload-post (TERMINAL_UPLOAD_STATUSES)\nconst UPLOAD_SUCCESS_STATUSES = [\"completed\"];\nconst UPLOAD_FAILURE_STATUSES = [\"failed\", \"error\", \"retryable\", \"not_found\", \"rejected\", \"withdrawn\", \"expired\"];\nconst UPLOAD_OTHER_FINAL_STATUSES = [\"scheduled\", \"pending_approval\", \"draft\"];\n\n// ---------- เลือกแถว ----------\n\nfunction isDue(row, nowMs) {\n  const publishAt = parseBangkokTime(row.publish_at);\n  return Number.isFinite(publishAt) && publishAt <= nowMs;\n}\n\n// คืนแถว ready ที่ถึงเวลาเร็วที่สุด 1 แถว และรายการแถว ready ที่กรอก publish_at ผิดรูปแบบ\nfunction findDueRow(rows, nowMs) {\n  const readyRows = (rows || []).filter((row) => text(row.status) === STATUS.READY);\n  const invalid = readyRows.filter(\n    (row) => !isBlank(row.publish_at) && !Number.isFinite(parseBangkokTime(row.publish_at)),\n  );\n  const due = readyRows\n    .filter((row) => isDue(row, nowMs))\n    .sort((a, b) => parseBangkokTime(a.publish_at) - parseBangkokTime(b.publish_at));\n  return { row: due[0] || null, invalid };\n}\n\n// แถวที่ค้างสถานะ posting นานผิดปกติ (เช่น เครื่องดับกลางคัน) ต้องให้คนตรวจ ไม่โพสต์ซ้ำอัตโนมัติ\nfunction findStuckRows(rows, nowMs, stuckMinutes) {\n  const limitMs = (stuckMinutes || DEFAULT_STUCK_MINUTES) * MINUTE_MS;\n  return (rows || []).filter((row) => {\n    if (text(row.status) !== STATUS.POSTING) return false;\n    const updatedAt = parseBangkokTime(row.updated_at);\n    return Number.isFinite(updatedAt) && nowMs - updatedAt > limitMs;\n  });\n}\n\n// แพลตฟอร์มที่ติ๊กไว้และยังไม่มีลิงก์ (ข้ามแพลตฟอร์มที่โพสต์สำเร็จแล้วเสมอ)\nfunction platformsToPost(row) {\n  return PLATFORM_KEYS.filter((key) => toBool(row[key]) && isBlank(row[`${key}_url`]));\n}\n\nconst REQUIRED_TEXT_BY_PLATFORM = {\n  yt: [\"yt_title\", \"yt_description\"],\n  ig: [\"ig_caption\"],\n  tt: [\"tt_caption\"],\n};\n\nfunction validateForPublish(row, platformKeys) {\n  if (isBlank(row.drive_file_id)) return \"ไม่มี drive_file_id\";\n  if (!PLATFORM_KEYS.some((key) => toBool(row[key]))) return \"ไม่ได้ติ๊กแพลตฟอร์มใดเลย\";\n  for (const key of platformKeys) {\n    const missing = REQUIRED_TEXT_BY_PLATFORM[key].filter((column) => isBlank(row[column]));\n    if (missing.length) return `ช่อง ${missing.join(\", \")} ว่าง`;\n  }\n  return \"\";\n}\n\n// ตั้งแถวที่มีปัญหาเป็น failed ครั้งเดียว เพื่อไม่ให้แจ้งเตือนซ้ำทุก 15 นาที\nfunction problemRowUpdates(invalidRows, stuckRows, nowMs) {\n  const updatedAt = formatBangkok(nowMs);\n  const invalid = invalidRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"publish_at อ่านไม่ออก ใช้รูปแบบ YYYY-MM-DD HH:mm แล้วตั้ง status เป็น ready ใหม่\",\n    updated_at: updatedAt,\n  }));\n  const stuck = stuckRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"ค้างสถานะ posting ตรวจใน Upload-Post ก่อน แล้วค่อยตั้ง ready ใหม่ (แพลตฟอร์มที่มีลิงก์แล้วจะไม่ถูกโพสต์ซ้ำ)\",\n    updated_at: updatedAt,\n  }));\n  return invalid.concat(stuck);\n}\n\nfunction lockRowUpdate(row, nowMs) {\n  return {\n    id: row.id,\n    status: STATUS.POSTING,\n    attempts: toInt(row.attempts) + 1,\n    updated_at: formatBangkok(nowMs),\n  };\n}\n\n// ---------- ข้อมูลที่ส่งให้ Upload-Post ----------\n// ชื่อฟิลด์อ้างอิงจาก SDK ทางการ (npm: upload-post) ฟังก์ชัน upload() และ _addXxxParams()\n\nfunction youtubeFields(row, settings) {\n  return {\n    title: text(row.yt_title),\n    description: text(row.yt_description),\n    privacyStatus: settings.yt_privacy || \"public\",\n    selfDeclaredMadeForKids: String(settingBool(settings, \"yt_made_for_kids\", false)),\n    categoryId: settings.yt_category_id || \"22\",\n  };\n}\n\nfunction instagramFields(row, settings) {\n  return {\n    title: text(row.ig_caption),\n    media_type: \"REELS\",\n    share_to_feed: String(settingBool(settings, \"ig_share_to_feed\", true)),\n  };\n}\n\nfunction tiktokFields(row, settings) {\n  return {\n    title: text(row.tt_caption),\n    privacy_level: settings.tt_privacy || \"PUBLIC_TO_EVERYONE\",\n    disable_comment: String(settingBool(settings, \"tt_disable_comment\", false)),\n    disable_duet: String(settingBool(settings, \"tt_disable_duet\", false)),\n    disable_stitch: String(settingBool(settings, \"tt_disable_stitch\", false)),\n  };\n}\n\nconst FIELD_BUILDERS = { yt: youtubeFields, ig: instagramFields, tt: tiktokFields };\n\n// 1 item ต่อ 1 แพลตฟอร์ม เพื่อให้แต่ละแพลตฟอร์มสำเร็จหรือล้มเหลวแยกกันได้\nfunction buildUploadJob(key, row, settings) {\n  return {\n    key,\n    platform: PLATFORMS[key].name,\n    label: PLATFORMS[key].label,\n    // attempts ทำให้ key เปลี่ยนเมื่อเราตั้งใจลองใหม่ แต่ซ้ำกันถ้า n8n ส่ง request เดิมซ้ำ\n    idempotency_key: `${row.id}-${key}-${toInt(row.attempts)}`,\n    fields: FIELD_BUILDERS[key](row, settings),\n  };\n}\n\n// ---------- อ่านผลจาก Upload-Post ----------\n\nfunction pickFirst(...values) {\n  return values.find((value) => !isBlank(value)) || \"\";\n}\n\n// รูปแบบผลรายแพลตฟอร์มในคำตอบของ Upload-Post ยังไม่มีเอกสารยืนยัน จึงหาหลายตำแหน่งที่เป็นไปได้\nfunction findPlatformResult(response, platformName) {\n  if (!response || typeof response !== \"object\") return null;\n  const data = response.data && typeof response.data === \"object\" ? response.data : {};\n  const keyed = [response.results, data.results, response.result, data.result];\n  for (const container of keyed) {\n    if (container && !Array.isArray(container) && container[platformName]) return container[platformName];\n  }\n  const lists = [data.platforms, response.platforms, response.results, data.results];\n  for (const list of lists) {\n    if (!Array.isArray(list)) continue;\n    const match = list.find((item) => item && (item.name === platformName || item.platform === platformName));\n    if (match) return match;\n  }\n  return null;\n}\n\nfunction resultUrl(result) {\n  if (!result) return \"\";\n  return pickFirst(result.url, result.post_url, result.platform_post_url, result.permalink);\n}\n\nfunction resultError(result) {\n  if (!result) return \"\";\n  return pickFirst(result.error, result.error_message, result.success === false ? result.message : \"\");\n}\n\nfunction uploadStatus(response) {\n  const data = response && response.data && typeof response.data === \"object\" ? response.data : {};\n  return text(pickFirst(response && response.status, data.status)).toLowerCase();\n}\n\nfunction placeholderUrl(requestId) {\n  return `${PLACEHOLDER_URL_PREFIX}${text(requestId) || \"unknown\"}`;\n}\n\nfunction success(url, requestId) {\n  return { finished: true, ok: true, url: url || placeholderUrl(requestId), error: \"\" };\n}\n\nfunction failure(message) {\n  return { finished: true, ok: false, url: \"\", error: message };\n}\n\n// ตีความคำตอบแรกตอนส่งไฟล์: ได้ request_id ไปรอผล หรือรู้ผลทันที\nfunction interpretUploadResponse(response, platformName) {\n  if (!response || response.error) {\n    const message = response && response.error && (response.error.message || response.error);\n    return { ...failure(`ส่งไฟล์ไม่สำเร็จ: ${text(message) || \"ไม่ทราบสาเหตุ\"}`), requestId: \"\" };\n  }\n  const requestId = text(response.request_id);\n  const immediate = findPlatformResult(response, platformName);\n  if (immediate) return { ...evaluateResult(immediate, requestId), requestId };\n  if (requestId) return { finished: false, ok: false, url: \"\", error: \"\", requestId };\n  if (response.success === false) {\n    return { ...failure(`Upload-Post ตอบว่าไม่สำเร็จ: ${text(response.message)}`), requestId: \"\" };\n  }\n  return { ...failure(\"Upload-Post ไม่ส่ง request_id กลับมา\"), requestId: \"\" };\n}\n\nfunction evaluateResult(result, requestId) {\n  const error = resultError(result);\n  if (result.success === false || error) return failure(error || \"แพลตฟอร์มปฏิเสธโพสต์\");\n  return success(resultUrl(result), requestId);\n}\n\n// ตีความผลการเช็กสถานะแต่ละรอบ; finished=false หมายถึงให้รอแล้วถามใหม่\nfunction evaluateStatus(response, platformName, requestId, elapsedMs, timeoutMinutes) {\n  const status = uploadStatus(response);\n  const result = findPlatformResult(response, platformName);\n\n  if (UPLOAD_SUCCESS_STATUSES.includes(status)) {\n    return result ? evaluateResult(result, requestId) : success(\"\", requestId);\n  }\n  if (UPLOAD_FAILURE_STATUSES.includes(status)) {\n    return failure(resultError(result) || `Upload-Post รายงานสถานะ ${status}`);\n  }\n  if (UPLOAD_OTHER_FINAL_STATUSES.includes(status)) {\n    // ไม่ควรเกิดเพราะเราไม่ได้ตั้งเวลาใน Upload-Post; ใส่ลิงก์สำรองไว้กันโพสต์ซ้ำ แล้วแจ้งให้คนตรวจ\n    return { ...success(\"\", requestId), error: `สถานะไม่คาดคิด: ${status} ตรวจใน Upload-Post` };\n  }\n  const timeoutMs = (timeoutMinutes || DEFAULT_POLL_TIMEOUT_MINUTES) * MINUTE_MS;\n  if (elapsedMs >= timeoutMs) {\n    // ไม่รู้ผลแน่ชัด: ถือว่าอาจโพสต์ไปแล้ว เพื่อไม่ให้ระบบโพสต์ซ้ำเอง\n    return { ...success(\"\", requestId), error: \"หมดเวลารอผล ตรวจใน Upload-Post ด้วยตัวเอง\" };\n  }\n  return { finished: false, ok: false, url: \"\", error: \"\" };\n}\n\n// ---------- สรุปผลทั้งแถว ----------\n\nfunction outcomeFor(remaining, hasAnyUrl, attempts, maxAttempts) {\n  if (remaining.length === 0) return STATUS.DONE;\n  if (attempts < maxAttempts) return STATUS.READY;\n  return hasAnyUrl ? STATUS.PARTIAL : STATUS.FAILED;\n}\n\n// results: [{ key, ok, url, error }] ของรอบนี้; คืนข้อมูลที่จะเขียนลงชีตและผลสรุป\nfunction computeFinalState(row, results, maxAttempts, nowMs) {\n  const update = { id: row.id, updated_at: formatBangkok(nowMs) };\n  const merged = { ...row };\n  const errors = [];\n\n  for (const result of results || []) {\n    if (result.ok) {\n      update[`${result.key}_url`] = result.url;\n      merged[`${result.key}_url`] = result.url;\n    }\n    if (result.error) errors.push(`${PLATFORMS[result.key].label}: ${result.error}`);\n  }\n\n  const remaining = platformsToPost(merged);\n  const hasAnyUrl = PLATFORM_KEYS.some((key) => !isBlank(merged[`${key}_url`]));\n  const attempts = toInt(row.attempts);\n  const limit = maxAttempts || DEFAULT_MAX_ATTEMPTS;\n\n  update.status = outcomeFor(remaining, hasAnyUrl, attempts, limit);\n  update.error = errors.join(\" | \");\n  return { update, remaining, attempts, maxAttempts: limit };\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    PLACEHOLDER_URL_PREFIX,\n    findDueRow,\n    findStuckRows,\n    platformsToPost,\n    validateForPublish,\n    problemRowUpdates,\n    lockRowUpdate,\n    buildUploadJob,\n    findPlatformResult,\n    interpretUploadResponse,\n    evaluateStatus,\n    computeFinalState,\n  };\n}\n\n// ===== node =====\nconst rows = $('อ่านชีต queue').all().map((item) => item.json).filter((row) => row && row.id);\nconst { row } = findDueRow(rows, Date.now());\nif (!row) return [];\nconst platforms = platformsToPost(row);\nconst reason = validateForPublish(row, platforms);\n// ทุกแพลตฟอร์มที่ติ๊กไว้มีลิงก์แล้ว (เช่น ตั้ง ready ซ้ำหลังโพสต์ครบ) ไม่ต้องโพสต์อีก\nconst alreadyDone = !reason && platforms.length === 0;\nreturn [{ json: { row, platforms, reason, alreadyDone } }];\n"
+      }
+    },
+    {
+      "id": "19d3d766-e815-3c21-fcc0-c28b97f44962",
+      "name": "ข้อมูลครบไหม",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        880,
+        300
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $json.reason ? 1 : ($json.alreadyDone ? 2 : 0) }}"
+      }
+    },
+    {
+      "id": "f5fae565-5b07-72df-ea7d-729337d6d352",
+      "name": "เตรียม done",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        700
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== node =====\nconst { row } = $input.first().json;\nreturn [{ json: { id: row.id, status: STATUS.DONE, error: \"\", updated_at: formatBangkok(Date.now()) } }];\n"
+      }
+    },
+    {
+      "id": "3f547c3d-2e8c-ac9a-f382-d0ea2c486a81",
+      "name": "บันทึก done",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1320,
+        700
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "queue"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "903702c7-4a8d-d192-0553-608aca2078b0",
+      "name": "เตรียม failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        500
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== node =====\nconst { row, reason } = $input.first().json;\nreturn [{ json: { id: row.id, status: STATUS.FAILED, error: reason, updated_at: formatBangkok(Date.now()) } }];\n"
+      }
+    },
+    {
+      "id": "33232594-eb46-7ac5-ff47-10c92bad4f37",
+      "name": "บันทึก failed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1320,
+        500
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "queue"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "2f07b8ca-3654-fdef-db30-53338c145c02",
+      "name": "ข้อความข้อมูลไม่ครบ",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        500
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== notify.js =====\n// ข้อความแจ้งเตือนทาง Telegram (ข้อความล้วน ไม่ใช้ Markdown เพื่อไม่ให้อักขระพิเศษในแคปชันทำให้ส่งพัง)\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\n// Telegram node ส่งแบบ HTML จึงต้อง escape อักขระพิเศษจากแคปชันและชื่อไฟล์\nfunction escapeHtml(value) {\n  return String(value).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n}\n\nfunction intakeMessage(rows) {\n  const lines = rows.map((row) => `• ${row.id}  ${row.file_name}`);\n  return [\n    `📥 พบคลิปใหม่ ${rows.length} คลิป`,\n    ...lines,\n    \"\",\n    \"กรอก brief และ publish_at ในชีต queue แล้ว AI จะเขียนแคปชันให้\",\n  ].join(\"\\n\");\n}\n\nfunction captionMessage(updates) {\n  const ready = updates.filter((update) => update.status === STATUS.REVIEW);\n  const failed = updates.filter((update) => update.status === STATUS.FAILED);\n  const lines = [];\n  if (ready.length) {\n    lines.push(`✍️ แคปชันพร้อมตรวจ ${ready.length} คลิป: ${ready.map((u) => u.id).join(\", \")}`);\n    lines.push(\"ตรวจและแก้ในชีต แล้วเปลี่ยน status เป็น ready\");\n  }\n  for (const update of failed) lines.push(`⚠️ ${update.id} เขียนแคปชันไม่สำเร็จ: ${update.error}`);\n  return lines.join(\"\\n\");\n}\n\nconst OUTCOME_HEADERS = {\n  [STATUS.DONE]: \"✅ โพสต์ครบแล้ว\",\n  [STATUS.READY]: \"🔁 โพสต์ยังไม่ครบ ระบบจะลองใหม่รอบถัดไป\",\n  [STATUS.PARTIAL]: \"⚠️ โพสต์ได้บางแพลตฟอร์ม (ลองครบจำนวนครั้งแล้ว)\",\n  [STATUS.FAILED]: \"❌ โพสต์ไม่สำเร็จ (ลองครบจำนวนครั้งแล้ว)\",\n};\n\nfunction publishMessage(row, finalState) {\n  const { update, attempts, maxAttempts } = finalState;\n  const lines = [`${OUTCOME_HEADERS[update.status]}`, `${row.id}  ${text(row.file_name)}`];\n  for (const key of PLATFORM_KEYS) {\n    const url = update[`${key}_url`] || row[`${key}_url`];\n    if (!isBlank(url)) lines.push(`${PLATFORMS[key].label}: ${url}`);\n  }\n  if (update.error) lines.push(`ปัญหา: ${update.error}`);\n  if (update.status !== STATUS.DONE) lines.push(`ครั้งที่ ${attempts}/${maxAttempts}`);\n  return lines.join(\"\\n\");\n}\n\nfunction problemRowsMessage(updates) {\n  return updates.map((update) => `⚠️ ${update.id} ถูกตั้งเป็น failed: ${update.error}`).join(\"\\n\");\n}\n\nfunction invalidRowMessage(row, reason) {\n  return `⚠️ ${row.id} โพสต์ไม่ได้: ${reason} (ตั้งเป็น failed แล้ว แก้ในชีตแล้วตั้ง ready ใหม่)`;\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    escapeHtml,\n    intakeMessage,\n    captionMessage,\n    publishMessage,\n    problemRowsMessage,\n    invalidRowMessage,\n  };\n}\n\n// ===== node =====\nreturn [{ json: { text: escapeHtml(invalidRowMessage($('เลือกคลิปที่ถึงเวลา').first().json.row, $('เลือกคลิปที่ถึงเวลา').first().json.reason)) } }];\n"
+      }
+    },
+    {
+      "id": "aac88f49-4c57-632b-4a8e-3d0a279a7522",
+      "name": "แจ้งข้อมูลไม่ครบ",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1760,
+        500
+      ],
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "id": "817db63e-da9c-40f8-2f11-c86a3cc142ac",
+      "name": "เตรียมล็อกแถว",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== publish.js =====\n// Publisher: เลือกคลิปที่ถึงเวลา เตรียมข้อมูลส่ง Upload-Post อ่านผล และสรุปสถานะสุดท้ายของแถว\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\nconst DEFAULT_MAX_ATTEMPTS = 3;\n// ต้องนานกว่าเวลารอผลสูงสุดของทั้ง 3 แพลตฟอร์มรวมกัน (3 × poll_timeout_minutes) ไม่งั้นจะจับแถวที่ยังทำงานอยู่\nconst DEFAULT_STUCK_MINUTES = 120;\nconst DEFAULT_POLL_TIMEOUT_MINUTES = 20;\n// url ที่ขึ้นต้นด้วยค่านี้ = โพสต์แล้วแต่ Upload-Post ไม่ส่งลิงก์กลับมา (ใส่ไว้กันการโพสต์ซ้ำ)\nconst PLACEHOLDER_URL_PREFIX = \"upload-post:\";\n\n// สถานะสุดท้ายของงานอัปโหลด อ้างอิงจาก n8n-nodes-upload-post (TERMINAL_UPLOAD_STATUSES)\nconst UPLOAD_SUCCESS_STATUSES = [\"completed\"];\nconst UPLOAD_FAILURE_STATUSES = [\"failed\", \"error\", \"retryable\", \"not_found\", \"rejected\", \"withdrawn\", \"expired\"];\nconst UPLOAD_OTHER_FINAL_STATUSES = [\"scheduled\", \"pending_approval\", \"draft\"];\n\n// ---------- เลือกแถว ----------\n\nfunction isDue(row, nowMs) {\n  const publishAt = parseBangkokTime(row.publish_at);\n  return Number.isFinite(publishAt) && publishAt <= nowMs;\n}\n\n// คืนแถว ready ที่ถึงเวลาเร็วที่สุด 1 แถว และรายการแถว ready ที่กรอก publish_at ผิดรูปแบบ\nfunction findDueRow(rows, nowMs) {\n  const readyRows = (rows || []).filter((row) => text(row.status) === STATUS.READY);\n  const invalid = readyRows.filter(\n    (row) => !isBlank(row.publish_at) && !Number.isFinite(parseBangkokTime(row.publish_at)),\n  );\n  const due = readyRows\n    .filter((row) => isDue(row, nowMs))\n    .sort((a, b) => parseBangkokTime(a.publish_at) - parseBangkokTime(b.publish_at));\n  return { row: due[0] || null, invalid };\n}\n\n// แถวที่ค้างสถานะ posting นานผิดปกติ (เช่น เครื่องดับกลางคัน) ต้องให้คนตรวจ ไม่โพสต์ซ้ำอัตโนมัติ\nfunction findStuckRows(rows, nowMs, stuckMinutes) {\n  const limitMs = (stuckMinutes || DEFAULT_STUCK_MINUTES) * MINUTE_MS;\n  return (rows || []).filter((row) => {\n    if (text(row.status) !== STATUS.POSTING) return false;\n    const updatedAt = parseBangkokTime(row.updated_at);\n    return Number.isFinite(updatedAt) && nowMs - updatedAt > limitMs;\n  });\n}\n\n// แพลตฟอร์มที่ติ๊กไว้และยังไม่มีลิงก์ (ข้ามแพลตฟอร์มที่โพสต์สำเร็จแล้วเสมอ)\nfunction platformsToPost(row) {\n  return PLATFORM_KEYS.filter((key) => toBool(row[key]) && isBlank(row[`${key}_url`]));\n}\n\nconst REQUIRED_TEXT_BY_PLATFORM = {\n  yt: [\"yt_title\", \"yt_description\"],\n  ig: [\"ig_caption\"],\n  tt: [\"tt_caption\"],\n};\n\nfunction validateForPublish(row, platformKeys) {\n  if (isBlank(row.drive_file_id)) return \"ไม่มี drive_file_id\";\n  if (!PLATFORM_KEYS.some((key) => toBool(row[key]))) return \"ไม่ได้ติ๊กแพลตฟอร์มใดเลย\";\n  for (const key of platformKeys) {\n    const missing = REQUIRED_TEXT_BY_PLATFORM[key].filter((column) => isBlank(row[column]));\n    if (missing.length) return `ช่อง ${missing.join(\", \")} ว่าง`;\n  }\n  return \"\";\n}\n\n// ตั้งแถวที่มีปัญหาเป็น failed ครั้งเดียว เพื่อไม่ให้แจ้งเตือนซ้ำทุก 15 นาที\nfunction problemRowUpdates(invalidRows, stuckRows, nowMs) {\n  const updatedAt = formatBangkok(nowMs);\n  const invalid = invalidRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"publish_at อ่านไม่ออก ใช้รูปแบบ YYYY-MM-DD HH:mm แล้วตั้ง status เป็น ready ใหม่\",\n    updated_at: updatedAt,\n  }));\n  const stuck = stuckRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"ค้างสถานะ posting ตรวจใน Upload-Post ก่อน แล้วค่อยตั้ง ready ใหม่ (แพลตฟอร์มที่มีลิงก์แล้วจะไม่ถูกโพสต์ซ้ำ)\",\n    updated_at: updatedAt,\n  }));\n  return invalid.concat(stuck);\n}\n\nfunction lockRowUpdate(row, nowMs) {\n  return {\n    id: row.id,\n    status: STATUS.POSTING,\n    attempts: toInt(row.attempts) + 1,\n    updated_at: formatBangkok(nowMs),\n  };\n}\n\n// ---------- ข้อมูลที่ส่งให้ Upload-Post ----------\n// ชื่อฟิลด์อ้างอิงจาก SDK ทางการ (npm: upload-post) ฟังก์ชัน upload() และ _addXxxParams()\n\nfunction youtubeFields(row, settings) {\n  return {\n    title: text(row.yt_title),\n    description: text(row.yt_description),\n    privacyStatus: settings.yt_privacy || \"public\",\n    selfDeclaredMadeForKids: String(settingBool(settings, \"yt_made_for_kids\", false)),\n    categoryId: settings.yt_category_id || \"22\",\n  };\n}\n\nfunction instagramFields(row, settings) {\n  return {\n    title: text(row.ig_caption),\n    media_type: \"REELS\",\n    share_to_feed: String(settingBool(settings, \"ig_share_to_feed\", true)),\n  };\n}\n\nfunction tiktokFields(row, settings) {\n  return {\n    title: text(row.tt_caption),\n    privacy_level: settings.tt_privacy || \"PUBLIC_TO_EVERYONE\",\n    disable_comment: String(settingBool(settings, \"tt_disable_comment\", false)),\n    disable_duet: String(settingBool(settings, \"tt_disable_duet\", false)),\n    disable_stitch: String(settingBool(settings, \"tt_disable_stitch\", false)),\n  };\n}\n\nconst FIELD_BUILDERS = { yt: youtubeFields, ig: instagramFields, tt: tiktokFields };\n\n// 1 item ต่อ 1 แพลตฟอร์ม เพื่อให้แต่ละแพลตฟอร์มสำเร็จหรือล้มเหลวแยกกันได้\nfunction buildUploadJob(key, row, settings) {\n  return {\n    key,\n    platform: PLATFORMS[key].name,\n    label: PLATFORMS[key].label,\n    // attempts ทำให้ key เปลี่ยนเมื่อเราตั้งใจลองใหม่ แต่ซ้ำกันถ้า n8n ส่ง request เดิมซ้ำ\n    idempotency_key: `${row.id}-${key}-${toInt(row.attempts)}`,\n    fields: FIELD_BUILDERS[key](row, settings),\n  };\n}\n\n// ---------- อ่านผลจาก Upload-Post ----------\n\nfunction pickFirst(...values) {\n  return values.find((value) => !isBlank(value)) || \"\";\n}\n\n// รูปแบบผลรายแพลตฟอร์มในคำตอบของ Upload-Post ยังไม่มีเอกสารยืนยัน จึงหาหลายตำแหน่งที่เป็นไปได้\nfunction findPlatformResult(response, platformName) {\n  if (!response || typeof response !== \"object\") return null;\n  const data = response.data && typeof response.data === \"object\" ? response.data : {};\n  const keyed = [response.results, data.results, response.result, data.result];\n  for (const container of keyed) {\n    if (container && !Array.isArray(container) && container[platformName]) return container[platformName];\n  }\n  const lists = [data.platforms, response.platforms, response.results, data.results];\n  for (const list of lists) {\n    if (!Array.isArray(list)) continue;\n    const match = list.find((item) => item && (item.name === platformName || item.platform === platformName));\n    if (match) return match;\n  }\n  return null;\n}\n\nfunction resultUrl(result) {\n  if (!result) return \"\";\n  return pickFirst(result.url, result.post_url, result.platform_post_url, result.permalink);\n}\n\nfunction resultError(result) {\n  if (!result) return \"\";\n  return pickFirst(result.error, result.error_message, result.success === false ? result.message : \"\");\n}\n\nfunction uploadStatus(response) {\n  const data = response && response.data && typeof response.data === \"object\" ? response.data : {};\n  return text(pickFirst(response && response.status, data.status)).toLowerCase();\n}\n\nfunction placeholderUrl(requestId) {\n  return `${PLACEHOLDER_URL_PREFIX}${text(requestId) || \"unknown\"}`;\n}\n\nfunction success(url, requestId) {\n  return { finished: true, ok: true, url: url || placeholderUrl(requestId), error: \"\" };\n}\n\nfunction failure(message) {\n  return { finished: true, ok: false, url: \"\", error: message };\n}\n\n// ตีความคำตอบแรกตอนส่งไฟล์: ได้ request_id ไปรอผล หรือรู้ผลทันที\nfunction interpretUploadResponse(response, platformName) {\n  if (!response || response.error) {\n    const message = response && response.error && (response.error.message || response.error);\n    return { ...failure(`ส่งไฟล์ไม่สำเร็จ: ${text(message) || \"ไม่ทราบสาเหตุ\"}`), requestId: \"\" };\n  }\n  const requestId = text(response.request_id);\n  const immediate = findPlatformResult(response, platformName);\n  if (immediate) return { ...evaluateResult(immediate, requestId), requestId };\n  if (requestId) return { finished: false, ok: false, url: \"\", error: \"\", requestId };\n  if (response.success === false) {\n    return { ...failure(`Upload-Post ตอบว่าไม่สำเร็จ: ${text(response.message)}`), requestId: \"\" };\n  }\n  return { ...failure(\"Upload-Post ไม่ส่ง request_id กลับมา\"), requestId: \"\" };\n}\n\nfunction evaluateResult(result, requestId) {\n  const error = resultError(result);\n  if (result.success === false || error) return failure(error || \"แพลตฟอร์มปฏิเสธโพสต์\");\n  return success(resultUrl(result), requestId);\n}\n\n// ตีความผลการเช็กสถานะแต่ละรอบ; finished=false หมายถึงให้รอแล้วถามใหม่\nfunction evaluateStatus(response, platformName, requestId, elapsedMs, timeoutMinutes) {\n  const status = uploadStatus(response);\n  const result = findPlatformResult(response, platformName);\n\n  if (UPLOAD_SUCCESS_STATUSES.includes(status)) {\n    return result ? evaluateResult(result, requestId) : success(\"\", requestId);\n  }\n  if (UPLOAD_FAILURE_STATUSES.includes(status)) {\n    return failure(resultError(result) || `Upload-Post รายงานสถานะ ${status}`);\n  }\n  if (UPLOAD_OTHER_FINAL_STATUSES.includes(status)) {\n    // ไม่ควรเกิดเพราะเราไม่ได้ตั้งเวลาใน Upload-Post; ใส่ลิงก์สำรองไว้กันโพสต์ซ้ำ แล้วแจ้งให้คนตรวจ\n    return { ...success(\"\", requestId), error: `สถานะไม่คาดคิด: ${status} ตรวจใน Upload-Post` };\n  }\n  const timeoutMs = (timeoutMinutes || DEFAULT_POLL_TIMEOUT_MINUTES) * MINUTE_MS;\n  if (elapsedMs >= timeoutMs) {\n    // ไม่รู้ผลแน่ชัด: ถือว่าอาจโพสต์ไปแล้ว เพื่อไม่ให้ระบบโพสต์ซ้ำเอง\n    return { ...success(\"\", requestId), error: \"หมดเวลารอผล ตรวจใน Upload-Post ด้วยตัวเอง\" };\n  }\n  return { finished: false, ok: false, url: \"\", error: \"\" };\n}\n\n// ---------- สรุปผลทั้งแถว ----------\n\nfunction outcomeFor(remaining, hasAnyUrl, attempts, maxAttempts) {\n  if (remaining.length === 0) return STATUS.DONE;\n  if (attempts < maxAttempts) return STATUS.READY;\n  return hasAnyUrl ? STATUS.PARTIAL : STATUS.FAILED;\n}\n\n// results: [{ key, ok, url, error }] ของรอบนี้; คืนข้อมูลที่จะเขียนลงชีตและผลสรุป\nfunction computeFinalState(row, results, maxAttempts, nowMs) {\n  const update = { id: row.id, updated_at: formatBangkok(nowMs) };\n  const merged = { ...row };\n  const errors = [];\n\n  for (const result of results || []) {\n    if (result.ok) {\n      update[`${result.key}_url`] = result.url;\n      merged[`${result.key}_url`] = result.url;\n    }\n    if (result.error) errors.push(`${PLATFORMS[result.key].label}: ${result.error}`);\n  }\n\n  const remaining = platformsToPost(merged);\n  const hasAnyUrl = PLATFORM_KEYS.some((key) => !isBlank(merged[`${key}_url`]));\n  const attempts = toInt(row.attempts);\n  const limit = maxAttempts || DEFAULT_MAX_ATTEMPTS;\n\n  update.status = outcomeFor(remaining, hasAnyUrl, attempts, limit);\n  update.error = errors.join(\" | \");\n  return { update, remaining, attempts, maxAttempts: limit };\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    PLACEHOLDER_URL_PREFIX,\n    findDueRow,\n    findStuckRows,\n    platformsToPost,\n    validateForPublish,\n    problemRowUpdates,\n    lockRowUpdate,\n    buildUploadJob,\n    findPlatformResult,\n    interpretUploadResponse,\n    evaluateStatus,\n    computeFinalState,\n  };\n}\n\n// ===== node =====\nreturn [{ json: lockRowUpdate($input.first().json.row, Date.now()) }];\n"
+      }
+    },
+    {
+      "id": "2fb14fbb-9033-94c6-d922-1226f0710192",
+      "name": "ล็อกแถว (posting)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1320,
+        300
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "queue"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "4220c0da-4792-4991-8e16-4e290cb4c8bf",
+      "name": "โหลดวิดีโอจาก Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1540,
+        300
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('เลือกคลิปที่ถึงเวลา').first().json.row.drive_file_id }}"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "id": "9c98fe50-8779-09d1-bd6b-fba3425f8e63",
+      "name": "แยกงานรายแพลตฟอร์ม",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== publish.js =====\n// Publisher: เลือกคลิปที่ถึงเวลา เตรียมข้อมูลส่ง Upload-Post อ่านผล และสรุปสถานะสุดท้ายของแถว\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\nconst DEFAULT_MAX_ATTEMPTS = 3;\n// ต้องนานกว่าเวลารอผลสูงสุดของทั้ง 3 แพลตฟอร์มรวมกัน (3 × poll_timeout_minutes) ไม่งั้นจะจับแถวที่ยังทำงานอยู่\nconst DEFAULT_STUCK_MINUTES = 120;\nconst DEFAULT_POLL_TIMEOUT_MINUTES = 20;\n// url ที่ขึ้นต้นด้วยค่านี้ = โพสต์แล้วแต่ Upload-Post ไม่ส่งลิงก์กลับมา (ใส่ไว้กันการโพสต์ซ้ำ)\nconst PLACEHOLDER_URL_PREFIX = \"upload-post:\";\n\n// สถานะสุดท้ายของงานอัปโหลด อ้างอิงจาก n8n-nodes-upload-post (TERMINAL_UPLOAD_STATUSES)\nconst UPLOAD_SUCCESS_STATUSES = [\"completed\"];\nconst UPLOAD_FAILURE_STATUSES = [\"failed\", \"error\", \"retryable\", \"not_found\", \"rejected\", \"withdrawn\", \"expired\"];\nconst UPLOAD_OTHER_FINAL_STATUSES = [\"scheduled\", \"pending_approval\", \"draft\"];\n\n// ---------- เลือกแถว ----------\n\nfunction isDue(row, nowMs) {\n  const publishAt = parseBangkokTime(row.publish_at);\n  return Number.isFinite(publishAt) && publishAt <= nowMs;\n}\n\n// คืนแถว ready ที่ถึงเวลาเร็วที่สุด 1 แถว และรายการแถว ready ที่กรอก publish_at ผิดรูปแบบ\nfunction findDueRow(rows, nowMs) {\n  const readyRows = (rows || []).filter((row) => text(row.status) === STATUS.READY);\n  const invalid = readyRows.filter(\n    (row) => !isBlank(row.publish_at) && !Number.isFinite(parseBangkokTime(row.publish_at)),\n  );\n  const due = readyRows\n    .filter((row) => isDue(row, nowMs))\n    .sort((a, b) => parseBangkokTime(a.publish_at) - parseBangkokTime(b.publish_at));\n  return { row: due[0] || null, invalid };\n}\n\n// แถวที่ค้างสถานะ posting นานผิดปกติ (เช่น เครื่องดับกลางคัน) ต้องให้คนตรวจ ไม่โพสต์ซ้ำอัตโนมัติ\nfunction findStuckRows(rows, nowMs, stuckMinutes) {\n  const limitMs = (stuckMinutes || DEFAULT_STUCK_MINUTES) * MINUTE_MS;\n  return (rows || []).filter((row) => {\n    if (text(row.status) !== STATUS.POSTING) return false;\n    const updatedAt = parseBangkokTime(row.updated_at);\n    return Number.isFinite(updatedAt) && nowMs - updatedAt > limitMs;\n  });\n}\n\n// แพลตฟอร์มที่ติ๊กไว้และยังไม่มีลิงก์ (ข้ามแพลตฟอร์มที่โพสต์สำเร็จแล้วเสมอ)\nfunction platformsToPost(row) {\n  return PLATFORM_KEYS.filter((key) => toBool(row[key]) && isBlank(row[`${key}_url`]));\n}\n\nconst REQUIRED_TEXT_BY_PLATFORM = {\n  yt: [\"yt_title\", \"yt_description\"],\n  ig: [\"ig_caption\"],\n  tt: [\"tt_caption\"],\n};\n\nfunction validateForPublish(row, platformKeys) {\n  if (isBlank(row.drive_file_id)) return \"ไม่มี drive_file_id\";\n  if (!PLATFORM_KEYS.some((key) => toBool(row[key]))) return \"ไม่ได้ติ๊กแพลตฟอร์มใดเลย\";\n  for (const key of platformKeys) {\n    const missing = REQUIRED_TEXT_BY_PLATFORM[key].filter((column) => isBlank(row[column]));\n    if (missing.length) return `ช่อง ${missing.join(\", \")} ว่าง`;\n  }\n  return \"\";\n}\n\n// ตั้งแถวที่มีปัญหาเป็น failed ครั้งเดียว เพื่อไม่ให้แจ้งเตือนซ้ำทุก 15 นาที\nfunction problemRowUpdates(invalidRows, stuckRows, nowMs) {\n  const updatedAt = formatBangkok(nowMs);\n  const invalid = invalidRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"publish_at อ่านไม่ออก ใช้รูปแบบ YYYY-MM-DD HH:mm แล้วตั้ง status เป็น ready ใหม่\",\n    updated_at: updatedAt,\n  }));\n  const stuck = stuckRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"ค้างสถานะ posting ตรวจใน Upload-Post ก่อน แล้วค่อยตั้ง ready ใหม่ (แพลตฟอร์มที่มีลิงก์แล้วจะไม่ถูกโพสต์ซ้ำ)\",\n    updated_at: updatedAt,\n  }));\n  return invalid.concat(stuck);\n}\n\nfunction lockRowUpdate(row, nowMs) {\n  return {\n    id: row.id,\n    status: STATUS.POSTING,\n    attempts: toInt(row.attempts) + 1,\n    updated_at: formatBangkok(nowMs),\n  };\n}\n\n// ---------- ข้อมูลที่ส่งให้ Upload-Post ----------\n// ชื่อฟิลด์อ้างอิงจาก SDK ทางการ (npm: upload-post) ฟังก์ชัน upload() และ _addXxxParams()\n\nfunction youtubeFields(row, settings) {\n  return {\n    title: text(row.yt_title),\n    description: text(row.yt_description),\n    privacyStatus: settings.yt_privacy || \"public\",\n    selfDeclaredMadeForKids: String(settingBool(settings, \"yt_made_for_kids\", false)),\n    categoryId: settings.yt_category_id || \"22\",\n  };\n}\n\nfunction instagramFields(row, settings) {\n  return {\n    title: text(row.ig_caption),\n    media_type: \"REELS\",\n    share_to_feed: String(settingBool(settings, \"ig_share_to_feed\", true)),\n  };\n}\n\nfunction tiktokFields(row, settings) {\n  return {\n    title: text(row.tt_caption),\n    privacy_level: settings.tt_privacy || \"PUBLIC_TO_EVERYONE\",\n    disable_comment: String(settingBool(settings, \"tt_disable_comment\", false)),\n    disable_duet: String(settingBool(settings, \"tt_disable_duet\", false)),\n    disable_stitch: String(settingBool(settings, \"tt_disable_stitch\", false)),\n  };\n}\n\nconst FIELD_BUILDERS = { yt: youtubeFields, ig: instagramFields, tt: tiktokFields };\n\n// 1 item ต่อ 1 แพลตฟอร์ม เพื่อให้แต่ละแพลตฟอร์มสำเร็จหรือล้มเหลวแยกกันได้\nfunction buildUploadJob(key, row, settings) {\n  return {\n    key,\n    platform: PLATFORMS[key].name,\n    label: PLATFORMS[key].label,\n    // attempts ทำให้ key เปลี่ยนเมื่อเราตั้งใจลองใหม่ แต่ซ้ำกันถ้า n8n ส่ง request เดิมซ้ำ\n    idempotency_key: `${row.id}-${key}-${toInt(row.attempts)}`,\n    fields: FIELD_BUILDERS[key](row, settings),\n  };\n}\n\n// ---------- อ่านผลจาก Upload-Post ----------\n\nfunction pickFirst(...values) {\n  return values.find((value) => !isBlank(value)) || \"\";\n}\n\n// รูปแบบผลรายแพลตฟอร์มในคำตอบของ Upload-Post ยังไม่มีเอกสารยืนยัน จึงหาหลายตำแหน่งที่เป็นไปได้\nfunction findPlatformResult(response, platformName) {\n  if (!response || typeof response !== \"object\") return null;\n  const data = response.data && typeof response.data === \"object\" ? response.data : {};\n  const keyed = [response.results, data.results, response.result, data.result];\n  for (const container of keyed) {\n    if (container && !Array.isArray(container) && container[platformName]) return container[platformName];\n  }\n  const lists = [data.platforms, response.platforms, response.results, data.results];\n  for (const list of lists) {\n    if (!Array.isArray(list)) continue;\n    const match = list.find((item) => item && (item.name === platformName || item.platform === platformName));\n    if (match) return match;\n  }\n  return null;\n}\n\nfunction resultUrl(result) {\n  if (!result) return \"\";\n  return pickFirst(result.url, result.post_url, result.platform_post_url, result.permalink);\n}\n\nfunction resultError(result) {\n  if (!result) return \"\";\n  return pickFirst(result.error, result.error_message, result.success === false ? result.message : \"\");\n}\n\nfunction uploadStatus(response) {\n  const data = response && response.data && typeof response.data === \"object\" ? response.data : {};\n  return text(pickFirst(response && response.status, data.status)).toLowerCase();\n}\n\nfunction placeholderUrl(requestId) {\n  return `${PLACEHOLDER_URL_PREFIX}${text(requestId) || \"unknown\"}`;\n}\n\nfunction success(url, requestId) {\n  return { finished: true, ok: true, url: url || placeholderUrl(requestId), error: \"\" };\n}\n\nfunction failure(message) {\n  return { finished: true, ok: false, url: \"\", error: message };\n}\n\n// ตีความคำตอบแรกตอนส่งไฟล์: ได้ request_id ไปรอผล หรือรู้ผลทันที\nfunction interpretUploadResponse(response, platformName) {\n  if (!response || response.error) {\n    const message = response && response.error && (response.error.message || response.error);\n    return { ...failure(`ส่งไฟล์ไม่สำเร็จ: ${text(message) || \"ไม่ทราบสาเหตุ\"}`), requestId: \"\" };\n  }\n  const requestId = text(response.request_id);\n  const immediate = findPlatformResult(response, platformName);\n  if (immediate) return { ...evaluateResult(immediate, requestId), requestId };\n  if (requestId) return { finished: false, ok: false, url: \"\", error: \"\", requestId };\n  if (response.success === false) {\n    return { ...failure(`Upload-Post ตอบว่าไม่สำเร็จ: ${text(response.message)}`), requestId: \"\" };\n  }\n  return { ...failure(\"Upload-Post ไม่ส่ง request_id กลับมา\"), requestId: \"\" };\n}\n\nfunction evaluateResult(result, requestId) {\n  const error = resultError(result);\n  if (result.success === false || error) return failure(error || \"แพลตฟอร์มปฏิเสธโพสต์\");\n  return success(resultUrl(result), requestId);\n}\n\n// ตีความผลการเช็กสถานะแต่ละรอบ; finished=false หมายถึงให้รอแล้วถามใหม่\nfunction evaluateStatus(response, platformName, requestId, elapsedMs, timeoutMinutes) {\n  const status = uploadStatus(response);\n  const result = findPlatformResult(response, platformName);\n\n  if (UPLOAD_SUCCESS_STATUSES.includes(status)) {\n    return result ? evaluateResult(result, requestId) : success(\"\", requestId);\n  }\n  if (UPLOAD_FAILURE_STATUSES.includes(status)) {\n    return failure(resultError(result) || `Upload-Post รายงานสถานะ ${status}`);\n  }\n  if (UPLOAD_OTHER_FINAL_STATUSES.includes(status)) {\n    // ไม่ควรเกิดเพราะเราไม่ได้ตั้งเวลาใน Upload-Post; ใส่ลิงก์สำรองไว้กันโพสต์ซ้ำ แล้วแจ้งให้คนตรวจ\n    return { ...success(\"\", requestId), error: `สถานะไม่คาดคิด: ${status} ตรวจใน Upload-Post` };\n  }\n  const timeoutMs = (timeoutMinutes || DEFAULT_POLL_TIMEOUT_MINUTES) * MINUTE_MS;\n  if (elapsedMs >= timeoutMs) {\n    // ไม่รู้ผลแน่ชัด: ถือว่าอาจโพสต์ไปแล้ว เพื่อไม่ให้ระบบโพสต์ซ้ำเอง\n    return { ...success(\"\", requestId), error: \"หมดเวลารอผล ตรวจใน Upload-Post ด้วยตัวเอง\" };\n  }\n  return { finished: false, ok: false, url: \"\", error: \"\" };\n}\n\n// ---------- สรุปผลทั้งแถว ----------\n\nfunction outcomeFor(remaining, hasAnyUrl, attempts, maxAttempts) {\n  if (remaining.length === 0) return STATUS.DONE;\n  if (attempts < maxAttempts) return STATUS.READY;\n  return hasAnyUrl ? STATUS.PARTIAL : STATUS.FAILED;\n}\n\n// results: [{ key, ok, url, error }] ของรอบนี้; คืนข้อมูลที่จะเขียนลงชีตและผลสรุป\nfunction computeFinalState(row, results, maxAttempts, nowMs) {\n  const update = { id: row.id, updated_at: formatBangkok(nowMs) };\n  const merged = { ...row };\n  const errors = [];\n\n  for (const result of results || []) {\n    if (result.ok) {\n      update[`${result.key}_url`] = result.url;\n      merged[`${result.key}_url`] = result.url;\n    }\n    if (result.error) errors.push(`${PLATFORMS[result.key].label}: ${result.error}`);\n  }\n\n  const remaining = platformsToPost(merged);\n  const hasAnyUrl = PLATFORM_KEYS.some((key) => !isBlank(merged[`${key}_url`]));\n  const attempts = toInt(row.attempts);\n  const limit = maxAttempts || DEFAULT_MAX_ATTEMPTS;\n\n  update.status = outcomeFor(remaining, hasAnyUrl, attempts, limit);\n  update.error = errors.join(\" | \");\n  return { update, remaining, attempts, maxAttempts: limit };\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    PLACEHOLDER_URL_PREFIX,\n    findDueRow,\n    findStuckRows,\n    platformsToPost,\n    validateForPublish,\n    problemRowUpdates,\n    lockRowUpdate,\n    buildUploadJob,\n    findPlatformResult,\n    interpretUploadResponse,\n    evaluateStatus,\n    computeFinalState,\n  };\n}\n\n// ===== node =====\nconst settings = parseSettings($('อ่านชีต settings').all().map((item) => item.json));\nconst { row, platforms } = $('เลือกคลิปที่ถึงเวลา').first().json;\n// ใช้ attempts หลังล็อก เพื่อให้ Idempotency-Key เปลี่ยนเมื่อเป็นการลองใหม่\nconst lockedRow = { ...row, ...$('เตรียมล็อกแถว').first().json };\nconst binary = $input.first().binary;\nreturn platforms.map((key) => ({ json: buildUploadJob(key, lockedRow, settings), binary }));\n"
+      }
+    },
+    {
+      "id": "f92fceae-56a3-8d6c-e7ae-99d7675f256e",
+      "name": "ทีละแพลตฟอร์ม",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1980,
+        300
+      ],
+      "parameters": {
+        "options": {}
+      }
+    },
+    {
+      "id": "9a6b50f3-6716-7237-bdff-a4c0a130aef2",
+      "name": "แพลตฟอร์มไหน",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2200,
+        400
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ({ yt: 0, ig: 1, tt: 2 })[$json.key] }}"
+      }
+    },
+    {
+      "id": "ef76c6d3-632c-819f-6093-bbab264091ac",
+      "name": "ส่ง YouTube",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        250
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.upload-post.com/api/upload",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotency_key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "video",
+              "inputDataFieldName": "data"
+            },
+            {
+              "parameterType": "formData",
+              "name": "user",
+              "value": "={{ $env.UPLOAD_POST_USER }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "platform[]",
+              "value": "youtube"
+            },
+            {
+              "parameterType": "formData",
+              "name": "async_upload",
+              "value": "true"
+            },
+            {
+              "parameterType": "formData",
+              "name": "title",
+              "value": "={{ $json.fields.title }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "description",
+              "value": "={{ $json.fields.description }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "privacyStatus",
+              "value": "={{ $json.fields.privacyStatus }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "selfDeclaredMadeForKids",
+              "value": "={{ $json.fields.selfDeclaredMadeForKids }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "categoryId",
+              "value": "={{ $json.fields.categoryId }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 600000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Upload-Post API key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "7f1b2d11-2801-2990-8110-353a58c50519",
+      "name": "ส่ง Instagram",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        400
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.upload-post.com/api/upload",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotency_key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "video",
+              "inputDataFieldName": "data"
+            },
+            {
+              "parameterType": "formData",
+              "name": "user",
+              "value": "={{ $env.UPLOAD_POST_USER }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "platform[]",
+              "value": "instagram"
+            },
+            {
+              "parameterType": "formData",
+              "name": "async_upload",
+              "value": "true"
+            },
+            {
+              "parameterType": "formData",
+              "name": "title",
+              "value": "={{ $json.fields.title }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "media_type",
+              "value": "={{ $json.fields.media_type }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "share_to_feed",
+              "value": "={{ $json.fields.share_to_feed }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 600000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Upload-Post API key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "ca169653-b086-4143-cbd5-ab5e2a5c9d96",
+      "name": "ส่ง TikTok",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        550
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.upload-post.com/api/upload",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotency_key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "video",
+              "inputDataFieldName": "data"
+            },
+            {
+              "parameterType": "formData",
+              "name": "user",
+              "value": "={{ $env.UPLOAD_POST_USER }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "platform[]",
+              "value": "tiktok"
+            },
+            {
+              "parameterType": "formData",
+              "name": "async_upload",
+              "value": "true"
+            },
+            {
+              "parameterType": "formData",
+              "name": "title",
+              "value": "={{ $json.fields.title }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "privacy_level",
+              "value": "={{ $json.fields.privacy_level }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "disable_comment",
+              "value": "={{ $json.fields.disable_comment }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "disable_duet",
+              "value": "={{ $json.fields.disable_duet }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "disable_stitch",
+              "value": "={{ $json.fields.disable_stitch }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 600000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Upload-Post API key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "db63b1fc-5801-8611-96c3-57b90d4df19d",
+      "name": "อ่านผลการส่ง",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        400
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== publish.js =====\n// Publisher: เลือกคลิปที่ถึงเวลา เตรียมข้อมูลส่ง Upload-Post อ่านผล และสรุปสถานะสุดท้ายของแถว\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\nconst DEFAULT_MAX_ATTEMPTS = 3;\n// ต้องนานกว่าเวลารอผลสูงสุดของทั้ง 3 แพลตฟอร์มรวมกัน (3 × poll_timeout_minutes) ไม่งั้นจะจับแถวที่ยังทำงานอยู่\nconst DEFAULT_STUCK_MINUTES = 120;\nconst DEFAULT_POLL_TIMEOUT_MINUTES = 20;\n// url ที่ขึ้นต้นด้วยค่านี้ = โพสต์แล้วแต่ Upload-Post ไม่ส่งลิงก์กลับมา (ใส่ไว้กันการโพสต์ซ้ำ)\nconst PLACEHOLDER_URL_PREFIX = \"upload-post:\";\n\n// สถานะสุดท้ายของงานอัปโหลด อ้างอิงจาก n8n-nodes-upload-post (TERMINAL_UPLOAD_STATUSES)\nconst UPLOAD_SUCCESS_STATUSES = [\"completed\"];\nconst UPLOAD_FAILURE_STATUSES = [\"failed\", \"error\", \"retryable\", \"not_found\", \"rejected\", \"withdrawn\", \"expired\"];\nconst UPLOAD_OTHER_FINAL_STATUSES = [\"scheduled\", \"pending_approval\", \"draft\"];\n\n// ---------- เลือกแถว ----------\n\nfunction isDue(row, nowMs) {\n  const publishAt = parseBangkokTime(row.publish_at);\n  return Number.isFinite(publishAt) && publishAt <= nowMs;\n}\n\n// คืนแถว ready ที่ถึงเวลาเร็วที่สุด 1 แถว และรายการแถว ready ที่กรอก publish_at ผิดรูปแบบ\nfunction findDueRow(rows, nowMs) {\n  const readyRows = (rows || []).filter((row) => text(row.status) === STATUS.READY);\n  const invalid = readyRows.filter(\n    (row) => !isBlank(row.publish_at) && !Number.isFinite(parseBangkokTime(row.publish_at)),\n  );\n  const due = readyRows\n    .filter((row) => isDue(row, nowMs))\n    .sort((a, b) => parseBangkokTime(a.publish_at) - parseBangkokTime(b.publish_at));\n  return { row: due[0] || null, invalid };\n}\n\n// แถวที่ค้างสถานะ posting นานผิดปกติ (เช่น เครื่องดับกลางคัน) ต้องให้คนตรวจ ไม่โพสต์ซ้ำอัตโนมัติ\nfunction findStuckRows(rows, nowMs, stuckMinutes) {\n  const limitMs = (stuckMinutes || DEFAULT_STUCK_MINUTES) * MINUTE_MS;\n  return (rows || []).filter((row) => {\n    if (text(row.status) !== STATUS.POSTING) return false;\n    const updatedAt = parseBangkokTime(row.updated_at);\n    return Number.isFinite(updatedAt) && nowMs - updatedAt > limitMs;\n  });\n}\n\n// แพลตฟอร์มที่ติ๊กไว้และยังไม่มีลิงก์ (ข้ามแพลตฟอร์มที่โพสต์สำเร็จแล้วเสมอ)\nfunction platformsToPost(row) {\n  return PLATFORM_KEYS.filter((key) => toBool(row[key]) && isBlank(row[`${key}_url`]));\n}\n\nconst REQUIRED_TEXT_BY_PLATFORM = {\n  yt: [\"yt_title\", \"yt_description\"],\n  ig: [\"ig_caption\"],\n  tt: [\"tt_caption\"],\n};\n\nfunction validateForPublish(row, platformKeys) {\n  if (isBlank(row.drive_file_id)) return \"ไม่มี drive_file_id\";\n  if (!PLATFORM_KEYS.some((key) => toBool(row[key]))) return \"ไม่ได้ติ๊กแพลตฟอร์มใดเลย\";\n  for (const key of platformKeys) {\n    const missing = REQUIRED_TEXT_BY_PLATFORM[key].filter((column) => isBlank(row[column]));\n    if (missing.length) return `ช่อง ${missing.join(\", \")} ว่าง`;\n  }\n  return \"\";\n}\n\n// ตั้งแถวที่มีปัญหาเป็น failed ครั้งเดียว เพื่อไม่ให้แจ้งเตือนซ้ำทุก 15 นาที\nfunction problemRowUpdates(invalidRows, stuckRows, nowMs) {\n  const updatedAt = formatBangkok(nowMs);\n  const invalid = invalidRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"publish_at อ่านไม่ออก ใช้รูปแบบ YYYY-MM-DD HH:mm แล้วตั้ง status เป็น ready ใหม่\",\n    updated_at: updatedAt,\n  }));\n  const stuck = stuckRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"ค้างสถานะ posting ตรวจใน Upload-Post ก่อน แล้วค่อยตั้ง ready ใหม่ (แพลตฟอร์มที่มีลิงก์แล้วจะไม่ถูกโพสต์ซ้ำ)\",\n    updated_at: updatedAt,\n  }));\n  return invalid.concat(stuck);\n}\n\nfunction lockRowUpdate(row, nowMs) {\n  return {\n    id: row.id,\n    status: STATUS.POSTING,\n    attempts: toInt(row.attempts) + 1,\n    updated_at: formatBangkok(nowMs),\n  };\n}\n\n// ---------- ข้อมูลที่ส่งให้ Upload-Post ----------\n// ชื่อฟิลด์อ้างอิงจาก SDK ทางการ (npm: upload-post) ฟังก์ชัน upload() และ _addXxxParams()\n\nfunction youtubeFields(row, settings) {\n  return {\n    title: text(row.yt_title),\n    description: text(row.yt_description),\n    privacyStatus: settings.yt_privacy || \"public\",\n    selfDeclaredMadeForKids: String(settingBool(settings, \"yt_made_for_kids\", false)),\n    categoryId: settings.yt_category_id || \"22\",\n  };\n}\n\nfunction instagramFields(row, settings) {\n  return {\n    title: text(row.ig_caption),\n    media_type: \"REELS\",\n    share_to_feed: String(settingBool(settings, \"ig_share_to_feed\", true)),\n  };\n}\n\nfunction tiktokFields(row, settings) {\n  return {\n    title: text(row.tt_caption),\n    privacy_level: settings.tt_privacy || \"PUBLIC_TO_EVERYONE\",\n    disable_comment: String(settingBool(settings, \"tt_disable_comment\", false)),\n    disable_duet: String(settingBool(settings, \"tt_disable_duet\", false)),\n    disable_stitch: String(settingBool(settings, \"tt_disable_stitch\", false)),\n  };\n}\n\nconst FIELD_BUILDERS = { yt: youtubeFields, ig: instagramFields, tt: tiktokFields };\n\n// 1 item ต่อ 1 แพลตฟอร์ม เพื่อให้แต่ละแพลตฟอร์มสำเร็จหรือล้มเหลวแยกกันได้\nfunction buildUploadJob(key, row, settings) {\n  return {\n    key,\n    platform: PLATFORMS[key].name,\n    label: PLATFORMS[key].label,\n    // attempts ทำให้ key เปลี่ยนเมื่อเราตั้งใจลองใหม่ แต่ซ้ำกันถ้า n8n ส่ง request เดิมซ้ำ\n    idempotency_key: `${row.id}-${key}-${toInt(row.attempts)}`,\n    fields: FIELD_BUILDERS[key](row, settings),\n  };\n}\n\n// ---------- อ่านผลจาก Upload-Post ----------\n\nfunction pickFirst(...values) {\n  return values.find((value) => !isBlank(value)) || \"\";\n}\n\n// รูปแบบผลรายแพลตฟอร์มในคำตอบของ Upload-Post ยังไม่มีเอกสารยืนยัน จึงหาหลายตำแหน่งที่เป็นไปได้\nfunction findPlatformResult(response, platformName) {\n  if (!response || typeof response !== \"object\") return null;\n  const data = response.data && typeof response.data === \"object\" ? response.data : {};\n  const keyed = [response.results, data.results, response.result, data.result];\n  for (const container of keyed) {\n    if (container && !Array.isArray(container) && container[platformName]) return container[platformName];\n  }\n  const lists = [data.platforms, response.platforms, response.results, data.results];\n  for (const list of lists) {\n    if (!Array.isArray(list)) continue;\n    const match = list.find((item) => item && (item.name === platformName || item.platform === platformName));\n    if (match) return match;\n  }\n  return null;\n}\n\nfunction resultUrl(result) {\n  if (!result) return \"\";\n  return pickFirst(result.url, result.post_url, result.platform_post_url, result.permalink);\n}\n\nfunction resultError(result) {\n  if (!result) return \"\";\n  return pickFirst(result.error, result.error_message, result.success === false ? result.message : \"\");\n}\n\nfunction uploadStatus(response) {\n  const data = response && response.data && typeof response.data === \"object\" ? response.data : {};\n  return text(pickFirst(response && response.status, data.status)).toLowerCase();\n}\n\nfunction placeholderUrl(requestId) {\n  return `${PLACEHOLDER_URL_PREFIX}${text(requestId) || \"unknown\"}`;\n}\n\nfunction success(url, requestId) {\n  return { finished: true, ok: true, url: url || placeholderUrl(requestId), error: \"\" };\n}\n\nfunction failure(message) {\n  return { finished: true, ok: false, url: \"\", error: message };\n}\n\n// ตีความคำตอบแรกตอนส่งไฟล์: ได้ request_id ไปรอผล หรือรู้ผลทันที\nfunction interpretUploadResponse(response, platformName) {\n  if (!response || response.error) {\n    const message = response && response.error && (response.error.message || response.error);\n    return { ...failure(`ส่งไฟล์ไม่สำเร็จ: ${text(message) || \"ไม่ทราบสาเหตุ\"}`), requestId: \"\" };\n  }\n  const requestId = text(response.request_id);\n  const immediate = findPlatformResult(response, platformName);\n  if (immediate) return { ...evaluateResult(immediate, requestId), requestId };\n  if (requestId) return { finished: false, ok: false, url: \"\", error: \"\", requestId };\n  if (response.success === false) {\n    return { ...failure(`Upload-Post ตอบว่าไม่สำเร็จ: ${text(response.message)}`), requestId: \"\" };\n  }\n  return { ...failure(\"Upload-Post ไม่ส่ง request_id กลับมา\"), requestId: \"\" };\n}\n\nfunction evaluateResult(result, requestId) {\n  const error = resultError(result);\n  if (result.success === false || error) return failure(error || \"แพลตฟอร์มปฏิเสธโพสต์\");\n  return success(resultUrl(result), requestId);\n}\n\n// ตีความผลการเช็กสถานะแต่ละรอบ; finished=false หมายถึงให้รอแล้วถามใหม่\nfunction evaluateStatus(response, platformName, requestId, elapsedMs, timeoutMinutes) {\n  const status = uploadStatus(response);\n  const result = findPlatformResult(response, platformName);\n\n  if (UPLOAD_SUCCESS_STATUSES.includes(status)) {\n    return result ? evaluateResult(result, requestId) : success(\"\", requestId);\n  }\n  if (UPLOAD_FAILURE_STATUSES.includes(status)) {\n    return failure(resultError(result) || `Upload-Post รายงานสถานะ ${status}`);\n  }\n  if (UPLOAD_OTHER_FINAL_STATUSES.includes(status)) {\n    // ไม่ควรเกิดเพราะเราไม่ได้ตั้งเวลาใน Upload-Post; ใส่ลิงก์สำรองไว้กันโพสต์ซ้ำ แล้วแจ้งให้คนตรวจ\n    return { ...success(\"\", requestId), error: `สถานะไม่คาดคิด: ${status} ตรวจใน Upload-Post` };\n  }\n  const timeoutMs = (timeoutMinutes || DEFAULT_POLL_TIMEOUT_MINUTES) * MINUTE_MS;\n  if (elapsedMs >= timeoutMs) {\n    // ไม่รู้ผลแน่ชัด: ถือว่าอาจโพสต์ไปแล้ว เพื่อไม่ให้ระบบโพสต์ซ้ำเอง\n    return { ...success(\"\", requestId), error: \"หมดเวลารอผล ตรวจใน Upload-Post ด้วยตัวเอง\" };\n  }\n  return { finished: false, ok: false, url: \"\", error: \"\" };\n}\n\n// ---------- สรุปผลทั้งแถว ----------\n\nfunction outcomeFor(remaining, hasAnyUrl, attempts, maxAttempts) {\n  if (remaining.length === 0) return STATUS.DONE;\n  if (attempts < maxAttempts) return STATUS.READY;\n  return hasAnyUrl ? STATUS.PARTIAL : STATUS.FAILED;\n}\n\n// results: [{ key, ok, url, error }] ของรอบนี้; คืนข้อมูลที่จะเขียนลงชีตและผลสรุป\nfunction computeFinalState(row, results, maxAttempts, nowMs) {\n  const update = { id: row.id, updated_at: formatBangkok(nowMs) };\n  const merged = { ...row };\n  const errors = [];\n\n  for (const result of results || []) {\n    if (result.ok) {\n      update[`${result.key}_url`] = result.url;\n      merged[`${result.key}_url`] = result.url;\n    }\n    if (result.error) errors.push(`${PLATFORMS[result.key].label}: ${result.error}`);\n  }\n\n  const remaining = platformsToPost(merged);\n  const hasAnyUrl = PLATFORM_KEYS.some((key) => !isBlank(merged[`${key}_url`]));\n  const attempts = toInt(row.attempts);\n  const limit = maxAttempts || DEFAULT_MAX_ATTEMPTS;\n\n  update.status = outcomeFor(remaining, hasAnyUrl, attempts, limit);\n  update.error = errors.join(\" | \");\n  return { update, remaining, attempts, maxAttempts: limit };\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    PLACEHOLDER_URL_PREFIX,\n    findDueRow,\n    findStuckRows,\n    platformsToPost,\n    validateForPublish,\n    problemRowUpdates,\n    lockRowUpdate,\n    buildUploadJob,\n    findPlatformResult,\n    interpretUploadResponse,\n    evaluateStatus,\n    computeFinalState,\n  };\n}\n\n// ===== node =====\n// งานของแพลตฟอร์มที่กำลังทำ = item ล่าสุดที่ออกจาก output \"loop\" (หมายเลข 1) ของ node วนรอบ\nconst job = $('ทีละแพลตฟอร์ม').first(1).json;\nconst result = interpretUploadResponse($input.first().json, job.platform);\nreturn [{ json: { key: job.key, platform: job.platform, startedAt: Date.now(), ...result } }];\n"
+      }
+    },
+    {
+      "id": "a6f9ef8c-1977-8c09-b8ae-ca2e3c8f67fe",
+      "name": "รู้ผลแล้วหรือยัง",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2860,
+        400
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.finished ? 0 : 1 }}"
+      }
+    },
+    {
+      "id": "314b1184-0870-81bb-b36e-d35064aed210",
+      "name": "รอ 30 วินาที",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3080,
+        550
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 30,
+        "unit": "seconds"
+      },
+      "webhookId": "3a88002e-fa10-49b9-98a6-80ec59fbe562"
+    },
+    {
+      "id": "e33ebf4f-c3b3-44a9-fe49-f6dbdce10f6e",
+      "name": "ถามสถานะ Upload-Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3300,
+        550
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.upload-post.com/api/uploadposts/status",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "request_id",
+              "value": "={{ $json.requestId }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Upload-Post API key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "0ae5d014-c75c-c66f-de0a-788ff89717d0",
+      "name": "อ่านสถานะ",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        550
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== publish.js =====\n// Publisher: เลือกคลิปที่ถึงเวลา เตรียมข้อมูลส่ง Upload-Post อ่านผล และสรุปสถานะสุดท้ายของแถว\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\nconst DEFAULT_MAX_ATTEMPTS = 3;\n// ต้องนานกว่าเวลารอผลสูงสุดของทั้ง 3 แพลตฟอร์มรวมกัน (3 × poll_timeout_minutes) ไม่งั้นจะจับแถวที่ยังทำงานอยู่\nconst DEFAULT_STUCK_MINUTES = 120;\nconst DEFAULT_POLL_TIMEOUT_MINUTES = 20;\n// url ที่ขึ้นต้นด้วยค่านี้ = โพสต์แล้วแต่ Upload-Post ไม่ส่งลิงก์กลับมา (ใส่ไว้กันการโพสต์ซ้ำ)\nconst PLACEHOLDER_URL_PREFIX = \"upload-post:\";\n\n// สถานะสุดท้ายของงานอัปโหลด อ้างอิงจาก n8n-nodes-upload-post (TERMINAL_UPLOAD_STATUSES)\nconst UPLOAD_SUCCESS_STATUSES = [\"completed\"];\nconst UPLOAD_FAILURE_STATUSES = [\"failed\", \"error\", \"retryable\", \"not_found\", \"rejected\", \"withdrawn\", \"expired\"];\nconst UPLOAD_OTHER_FINAL_STATUSES = [\"scheduled\", \"pending_approval\", \"draft\"];\n\n// ---------- เลือกแถว ----------\n\nfunction isDue(row, nowMs) {\n  const publishAt = parseBangkokTime(row.publish_at);\n  return Number.isFinite(publishAt) && publishAt <= nowMs;\n}\n\n// คืนแถว ready ที่ถึงเวลาเร็วที่สุด 1 แถว และรายการแถว ready ที่กรอก publish_at ผิดรูปแบบ\nfunction findDueRow(rows, nowMs) {\n  const readyRows = (rows || []).filter((row) => text(row.status) === STATUS.READY);\n  const invalid = readyRows.filter(\n    (row) => !isBlank(row.publish_at) && !Number.isFinite(parseBangkokTime(row.publish_at)),\n  );\n  const due = readyRows\n    .filter((row) => isDue(row, nowMs))\n    .sort((a, b) => parseBangkokTime(a.publish_at) - parseBangkokTime(b.publish_at));\n  return { row: due[0] || null, invalid };\n}\n\n// แถวที่ค้างสถานะ posting นานผิดปกติ (เช่น เครื่องดับกลางคัน) ต้องให้คนตรวจ ไม่โพสต์ซ้ำอัตโนมัติ\nfunction findStuckRows(rows, nowMs, stuckMinutes) {\n  const limitMs = (stuckMinutes || DEFAULT_STUCK_MINUTES) * MINUTE_MS;\n  return (rows || []).filter((row) => {\n    if (text(row.status) !== STATUS.POSTING) return false;\n    const updatedAt = parseBangkokTime(row.updated_at);\n    return Number.isFinite(updatedAt) && nowMs - updatedAt > limitMs;\n  });\n}\n\n// แพลตฟอร์มที่ติ๊กไว้และยังไม่มีลิงก์ (ข้ามแพลตฟอร์มที่โพสต์สำเร็จแล้วเสมอ)\nfunction platformsToPost(row) {\n  return PLATFORM_KEYS.filter((key) => toBool(row[key]) && isBlank(row[`${key}_url`]));\n}\n\nconst REQUIRED_TEXT_BY_PLATFORM = {\n  yt: [\"yt_title\", \"yt_description\"],\n  ig: [\"ig_caption\"],\n  tt: [\"tt_caption\"],\n};\n\nfunction validateForPublish(row, platformKeys) {\n  if (isBlank(row.drive_file_id)) return \"ไม่มี drive_file_id\";\n  if (!PLATFORM_KEYS.some((key) => toBool(row[key]))) return \"ไม่ได้ติ๊กแพลตฟอร์มใดเลย\";\n  for (const key of platformKeys) {\n    const missing = REQUIRED_TEXT_BY_PLATFORM[key].filter((column) => isBlank(row[column]));\n    if (missing.length) return `ช่อง ${missing.join(\", \")} ว่าง`;\n  }\n  return \"\";\n}\n\n// ตั้งแถวที่มีปัญหาเป็น failed ครั้งเดียว เพื่อไม่ให้แจ้งเตือนซ้ำทุก 15 นาที\nfunction problemRowUpdates(invalidRows, stuckRows, nowMs) {\n  const updatedAt = formatBangkok(nowMs);\n  const invalid = invalidRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"publish_at อ่านไม่ออก ใช้รูปแบบ YYYY-MM-DD HH:mm แล้วตั้ง status เป็น ready ใหม่\",\n    updated_at: updatedAt,\n  }));\n  const stuck = stuckRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"ค้างสถานะ posting ตรวจใน Upload-Post ก่อน แล้วค่อยตั้ง ready ใหม่ (แพลตฟอร์มที่มีลิงก์แล้วจะไม่ถูกโพสต์ซ้ำ)\",\n    updated_at: updatedAt,\n  }));\n  return invalid.concat(stuck);\n}\n\nfunction lockRowUpdate(row, nowMs) {\n  return {\n    id: row.id,\n    status: STATUS.POSTING,\n    attempts: toInt(row.attempts) + 1,\n    updated_at: formatBangkok(nowMs),\n  };\n}\n\n// ---------- ข้อมูลที่ส่งให้ Upload-Post ----------\n// ชื่อฟิลด์อ้างอิงจาก SDK ทางการ (npm: upload-post) ฟังก์ชัน upload() และ _addXxxParams()\n\nfunction youtubeFields(row, settings) {\n  return {\n    title: text(row.yt_title),\n    description: text(row.yt_description),\n    privacyStatus: settings.yt_privacy || \"public\",\n    selfDeclaredMadeForKids: String(settingBool(settings, \"yt_made_for_kids\", false)),\n    categoryId: settings.yt_category_id || \"22\",\n  };\n}\n\nfunction instagramFields(row, settings) {\n  return {\n    title: text(row.ig_caption),\n    media_type: \"REELS\",\n    share_to_feed: String(settingBool(settings, \"ig_share_to_feed\", true)),\n  };\n}\n\nfunction tiktokFields(row, settings) {\n  return {\n    title: text(row.tt_caption),\n    privacy_level: settings.tt_privacy || \"PUBLIC_TO_EVERYONE\",\n    disable_comment: String(settingBool(settings, \"tt_disable_comment\", false)),\n    disable_duet: String(settingBool(settings, \"tt_disable_duet\", false)),\n    disable_stitch: String(settingBool(settings, \"tt_disable_stitch\", false)),\n  };\n}\n\nconst FIELD_BUILDERS = { yt: youtubeFields, ig: instagramFields, tt: tiktokFields };\n\n// 1 item ต่อ 1 แพลตฟอร์ม เพื่อให้แต่ละแพลตฟอร์มสำเร็จหรือล้มเหลวแยกกันได้\nfunction buildUploadJob(key, row, settings) {\n  return {\n    key,\n    platform: PLATFORMS[key].name,\n    label: PLATFORMS[key].label,\n    // attempts ทำให้ key เปลี่ยนเมื่อเราตั้งใจลองใหม่ แต่ซ้ำกันถ้า n8n ส่ง request เดิมซ้ำ\n    idempotency_key: `${row.id}-${key}-${toInt(row.attempts)}`,\n    fields: FIELD_BUILDERS[key](row, settings),\n  };\n}\n\n// ---------- อ่านผลจาก Upload-Post ----------\n\nfunction pickFirst(...values) {\n  return values.find((value) => !isBlank(value)) || \"\";\n}\n\n// รูปแบบผลรายแพลตฟอร์มในคำตอบของ Upload-Post ยังไม่มีเอกสารยืนยัน จึงหาหลายตำแหน่งที่เป็นไปได้\nfunction findPlatformResult(response, platformName) {\n  if (!response || typeof response !== \"object\") return null;\n  const data = response.data && typeof response.data === \"object\" ? response.data : {};\n  const keyed = [response.results, data.results, response.result, data.result];\n  for (const container of keyed) {\n    if (container && !Array.isArray(container) && container[platformName]) return container[platformName];\n  }\n  const lists = [data.platforms, response.platforms, response.results, data.results];\n  for (const list of lists) {\n    if (!Array.isArray(list)) continue;\n    const match = list.find((item) => item && (item.name === platformName || item.platform === platformName));\n    if (match) return match;\n  }\n  return null;\n}\n\nfunction resultUrl(result) {\n  if (!result) return \"\";\n  return pickFirst(result.url, result.post_url, result.platform_post_url, result.permalink);\n}\n\nfunction resultError(result) {\n  if (!result) return \"\";\n  return pickFirst(result.error, result.error_message, result.success === false ? result.message : \"\");\n}\n\nfunction uploadStatus(response) {\n  const data = response && response.data && typeof response.data === \"object\" ? response.data : {};\n  return text(pickFirst(response && response.status, data.status)).toLowerCase();\n}\n\nfunction placeholderUrl(requestId) {\n  return `${PLACEHOLDER_URL_PREFIX}${text(requestId) || \"unknown\"}`;\n}\n\nfunction success(url, requestId) {\n  return { finished: true, ok: true, url: url || placeholderUrl(requestId), error: \"\" };\n}\n\nfunction failure(message) {\n  return { finished: true, ok: false, url: \"\", error: message };\n}\n\n// ตีความคำตอบแรกตอนส่งไฟล์: ได้ request_id ไปรอผล หรือรู้ผลทันที\nfunction interpretUploadResponse(response, platformName) {\n  if (!response || response.error) {\n    const message = response && response.error && (response.error.message || response.error);\n    return { ...failure(`ส่งไฟล์ไม่สำเร็จ: ${text(message) || \"ไม่ทราบสาเหตุ\"}`), requestId: \"\" };\n  }\n  const requestId = text(response.request_id);\n  const immediate = findPlatformResult(response, platformName);\n  if (immediate) return { ...evaluateResult(immediate, requestId), requestId };\n  if (requestId) return { finished: false, ok: false, url: \"\", error: \"\", requestId };\n  if (response.success === false) {\n    return { ...failure(`Upload-Post ตอบว่าไม่สำเร็จ: ${text(response.message)}`), requestId: \"\" };\n  }\n  return { ...failure(\"Upload-Post ไม่ส่ง request_id กลับมา\"), requestId: \"\" };\n}\n\nfunction evaluateResult(result, requestId) {\n  const error = resultError(result);\n  if (result.success === false || error) return failure(error || \"แพลตฟอร์มปฏิเสธโพสต์\");\n  return success(resultUrl(result), requestId);\n}\n\n// ตีความผลการเช็กสถานะแต่ละรอบ; finished=false หมายถึงให้รอแล้วถามใหม่\nfunction evaluateStatus(response, platformName, requestId, elapsedMs, timeoutMinutes) {\n  const status = uploadStatus(response);\n  const result = findPlatformResult(response, platformName);\n\n  if (UPLOAD_SUCCESS_STATUSES.includes(status)) {\n    return result ? evaluateResult(result, requestId) : success(\"\", requestId);\n  }\n  if (UPLOAD_FAILURE_STATUSES.includes(status)) {\n    return failure(resultError(result) || `Upload-Post รายงานสถานะ ${status}`);\n  }\n  if (UPLOAD_OTHER_FINAL_STATUSES.includes(status)) {\n    // ไม่ควรเกิดเพราะเราไม่ได้ตั้งเวลาใน Upload-Post; ใส่ลิงก์สำรองไว้กันโพสต์ซ้ำ แล้วแจ้งให้คนตรวจ\n    return { ...success(\"\", requestId), error: `สถานะไม่คาดคิด: ${status} ตรวจใน Upload-Post` };\n  }\n  const timeoutMs = (timeoutMinutes || DEFAULT_POLL_TIMEOUT_MINUTES) * MINUTE_MS;\n  if (elapsedMs >= timeoutMs) {\n    // ไม่รู้ผลแน่ชัด: ถือว่าอาจโพสต์ไปแล้ว เพื่อไม่ให้ระบบโพสต์ซ้ำเอง\n    return { ...success(\"\", requestId), error: \"หมดเวลารอผล ตรวจใน Upload-Post ด้วยตัวเอง\" };\n  }\n  return { finished: false, ok: false, url: \"\", error: \"\" };\n}\n\n// ---------- สรุปผลทั้งแถว ----------\n\nfunction outcomeFor(remaining, hasAnyUrl, attempts, maxAttempts) {\n  if (remaining.length === 0) return STATUS.DONE;\n  if (attempts < maxAttempts) return STATUS.READY;\n  return hasAnyUrl ? STATUS.PARTIAL : STATUS.FAILED;\n}\n\n// results: [{ key, ok, url, error }] ของรอบนี้; คืนข้อมูลที่จะเขียนลงชีตและผลสรุป\nfunction computeFinalState(row, results, maxAttempts, nowMs) {\n  const update = { id: row.id, updated_at: formatBangkok(nowMs) };\n  const merged = { ...row };\n  const errors = [];\n\n  for (const result of results || []) {\n    if (result.ok) {\n      update[`${result.key}_url`] = result.url;\n      merged[`${result.key}_url`] = result.url;\n    }\n    if (result.error) errors.push(`${PLATFORMS[result.key].label}: ${result.error}`);\n  }\n\n  const remaining = platformsToPost(merged);\n  const hasAnyUrl = PLATFORM_KEYS.some((key) => !isBlank(merged[`${key}_url`]));\n  const attempts = toInt(row.attempts);\n  const limit = maxAttempts || DEFAULT_MAX_ATTEMPTS;\n\n  update.status = outcomeFor(remaining, hasAnyUrl, attempts, limit);\n  update.error = errors.join(\" | \");\n  return { update, remaining, attempts, maxAttempts: limit };\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    PLACEHOLDER_URL_PREFIX,\n    findDueRow,\n    findStuckRows,\n    platformsToPost,\n    validateForPublish,\n    problemRowUpdates,\n    lockRowUpdate,\n    buildUploadJob,\n    findPlatformResult,\n    interpretUploadResponse,\n    evaluateStatus,\n    computeFinalState,\n  };\n}\n\n// ===== node =====\nconst settings = parseSettings($('อ่านชีต settings').all().map((item) => item.json));\nconst started = $('อ่านผลการส่ง').first().json;\nconst elapsed = Date.now() - started.startedAt;\nconst timeout = settingNumber(settings, \"poll_timeout_minutes\", 20);\nconst result = evaluateStatus($input.first().json, started.platform, started.requestId, elapsed, timeout);\nreturn [{ json: { key: started.key, platform: started.platform, startedAt: started.startedAt, requestId: started.requestId, ...result } }];\n"
+      }
+    },
+    {
+      "id": "83a7c4ba-9a5c-b0d5-e708-4b1ad48e7f43",
+      "name": "สรุปผลทั้งคลิป",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "// ===== common.js =====\n// ค่าคงที่และฟังก์ชันพื้นฐานที่ทุก workflow ใช้ร่วมกัน\n// ไฟล์นี้ถูกฝังลงใน Code node ตอน build (scripts/build-workflows.mjs) จึงห้าม require อะไรเพิ่ม\n\nconst STATUS = {\n  NEW: \"new\",\n  REVIEW: \"review\",\n  READY: \"ready\",\n  POSTING: \"posting\",\n  DONE: \"done\",\n  PARTIAL: \"partial\",\n  FAILED: \"failed\",\n};\n\n// key ในชีต → ชื่อแพลตฟอร์มที่ Upload-Post ใช้ใน platform[]\nconst PLATFORMS = {\n  yt: { name: \"youtube\", label: \"YouTube\" },\n  ig: { name: \"instagram\", label: \"Instagram\" },\n  tt: { name: \"tiktok\", label: \"TikTok\" },\n};\nconst PLATFORM_KEYS = Object.keys(PLATFORMS);\n\n// ลำดับคอลัมน์ของชีต queue (ต้องตรงกับ sheets/queue-header.csv)\nconst QUEUE_COLUMNS = [\n  \"id\",\n  \"drive_file_id\",\n  \"file_name\",\n  \"brief\",\n  \"publish_at\",\n  \"yt\",\n  \"ig\",\n  \"tt\",\n  \"status\",\n  \"yt_title\",\n  \"yt_description\",\n  \"ig_caption\",\n  \"tt_caption\",\n  \"yt_url\",\n  \"ig_url\",\n  \"tt_url\",\n  \"attempts\",\n  \"error\",\n  \"updated_at\",\n];\n\n// ประเทศไทยไม่มี daylight saving จึงใช้ offset คงที่ได้\nconst BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;\nconst MINUTE_MS = 60 * 1000;\nconst DAY_MS = 24 * 60 * MINUTE_MS;\n// Google Sheets นับวันที่เป็นจำนวนวันนับจาก 1899-12-30 (ตามเวลาของชีต)\nconst SHEETS_EPOCH_OFFSET_DAYS = 25569;\nconst BUDDHIST_YEAR_OFFSET = 543;\n\nfunction isBlank(value) {\n  return value === undefined || value === null || String(value).trim() === \"\";\n}\n\nfunction text(value) {\n  return isBlank(value) ? \"\" : String(value).trim();\n}\n\n// ช่องติ๊กของ Google Sheets อาจมาเป็น boolean หรือข้อความ \"TRUE\"\nfunction toBool(value) {\n  if (value === true) return true;\n  if (value === false || isBlank(value)) return false;\n  const normalized = String(value).trim().toLowerCase();\n  return [\"true\", \"1\", \"yes\", \"y\", \"x\", \"✓\", \"ใช่\"].includes(normalized);\n}\n\nfunction toInt(value) {\n  const parsed = parseInt(value, 10);\n  return Number.isFinite(parsed) ? parsed : 0;\n}\n\nfunction countChars(value) {\n  return Array.from(text(value)).length;\n}\n\n// ตัดตามจำนวนตัวอักษรจริง ไม่ใช่ UTF-16 code unit เพื่อไม่ให้อีโมจิขาดครึ่ง\nfunction truncateChars(value, maxChars) {\n  const chars = Array.from(text(value));\n  if (chars.length <= maxChars) return chars.join(\"\");\n  return chars.slice(0, maxChars).join(\"\").trim();\n}\n\nfunction bangkokWallClockToMs(year, month, day, hour, minute, second) {\n  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);\n  return utcMs - BANGKOK_OFFSET_MS;\n}\n\nfunction normalizeYear(year) {\n  return year > 2400 ? year - BUDDHIST_YEAR_OFFSET : year;\n}\n\n// รับเวลาจากชีตได้ 4 แบบ: serial number, \"YYYY-MM-DD HH:mm\", \"DD/MM/YYYY HH:mm\", ISO ที่มี timezone\n// คืนค่า NaN ถ้าอ่านไม่ออก\nfunction parseBangkokTime(value) {\n  if (isBlank(value)) return NaN;\n  if (typeof value === \"number\") {\n    const localMs = (value - SHEETS_EPOCH_OFFSET_DAYS) * DAY_MS;\n    return Math.round(localMs - BANGKOK_OFFSET_MS);\n  }\n  const raw = String(value).trim();\n  if (/(Z|[+-]\\d{2}:?\\d{2})$/.test(raw)) return Date.parse(raw);\n\n  const isoLike = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (isoLike) {\n    const [, y, mo, d, h, mi, s] = isoLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  const thaiLike = raw.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ ,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$/);\n  if (thaiLike) {\n    const [, d, mo, y, h, mi, s] = thaiLike;\n    return bangkokWallClockToMs(normalizeYear(+y), +mo, +d, +h, +mi, +(s || 0));\n  }\n  return NaN;\n}\n\nfunction pad2(number) {\n  return String(number).padStart(2, \"0\");\n}\n\n// แสดงเวลาเป็นเวลาไทยแบบ \"YYYY-MM-DD HH:mm\" ให้คนอ่านในชีตได้ตรงกับที่กรอก\nfunction formatBangkok(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  const date = `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;\n  return `${date} ${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}`;\n}\n\nfunction bangkokMonthFolderName(ms) {\n  const local = new Date(ms + BANGKOK_OFFSET_MS);\n  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;\n}\n\n// ชีต settings มีคอลัมน์ key | value | note\nfunction parseSettings(rows) {\n  const settings = {};\n  for (const row of rows || []) {\n    const key = text(row.key);\n    if (key) settings[key] = text(row.value);\n  }\n  return settings;\n}\n\nfunction settingNumber(settings, key, fallback) {\n  const parsed = Number(settings[key]);\n  return isBlank(settings[key]) || !Number.isFinite(parsed) ? fallback : parsed;\n}\n\nfunction settingBool(settings, key, fallback) {\n  return isBlank(settings[key]) ? fallback : toBool(settings[key]);\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    STATUS,\n    PLATFORMS,\n    PLATFORM_KEYS,\n    QUEUE_COLUMNS,\n    MINUTE_MS,\n    isBlank,\n    text,\n    toBool,\n    toInt,\n    countChars,\n    truncateChars,\n    parseBangkokTime,\n    formatBangkok,\n    bangkokMonthFolderName,\n    parseSettings,\n    settingNumber,\n    settingBool,\n  };\n}\n\n// ===== publish.js =====\n// Publisher: เลือกคลิปที่ถึงเวลา เตรียมข้อมูลส่ง Upload-Post อ่านผล และสรุปสถานะสุดท้ายของแถว\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\nconst DEFAULT_MAX_ATTEMPTS = 3;\n// ต้องนานกว่าเวลารอผลสูงสุดของทั้ง 3 แพลตฟอร์มรวมกัน (3 × poll_timeout_minutes) ไม่งั้นจะจับแถวที่ยังทำงานอยู่\nconst DEFAULT_STUCK_MINUTES = 120;\nconst DEFAULT_POLL_TIMEOUT_MINUTES = 20;\n// url ที่ขึ้นต้นด้วยค่านี้ = โพสต์แล้วแต่ Upload-Post ไม่ส่งลิงก์กลับมา (ใส่ไว้กันการโพสต์ซ้ำ)\nconst PLACEHOLDER_URL_PREFIX = \"upload-post:\";\n\n// สถานะสุดท้ายของงานอัปโหลด อ้างอิงจาก n8n-nodes-upload-post (TERMINAL_UPLOAD_STATUSES)\nconst UPLOAD_SUCCESS_STATUSES = [\"completed\"];\nconst UPLOAD_FAILURE_STATUSES = [\"failed\", \"error\", \"retryable\", \"not_found\", \"rejected\", \"withdrawn\", \"expired\"];\nconst UPLOAD_OTHER_FINAL_STATUSES = [\"scheduled\", \"pending_approval\", \"draft\"];\n\n// ---------- เลือกแถว ----------\n\nfunction isDue(row, nowMs) {\n  const publishAt = parseBangkokTime(row.publish_at);\n  return Number.isFinite(publishAt) && publishAt <= nowMs;\n}\n\n// คืนแถว ready ที่ถึงเวลาเร็วที่สุด 1 แถว และรายการแถว ready ที่กรอก publish_at ผิดรูปแบบ\nfunction findDueRow(rows, nowMs) {\n  const readyRows = (rows || []).filter((row) => text(row.status) === STATUS.READY);\n  const invalid = readyRows.filter(\n    (row) => !isBlank(row.publish_at) && !Number.isFinite(parseBangkokTime(row.publish_at)),\n  );\n  const due = readyRows\n    .filter((row) => isDue(row, nowMs))\n    .sort((a, b) => parseBangkokTime(a.publish_at) - parseBangkokTime(b.publish_at));\n  return { row: due[0] || null, invalid };\n}\n\n// แถวที่ค้างสถานะ posting นานผิดปกติ (เช่น เครื่องดับกลางคัน) ต้องให้คนตรวจ ไม่โพสต์ซ้ำอัตโนมัติ\nfunction findStuckRows(rows, nowMs, stuckMinutes) {\n  const limitMs = (stuckMinutes || DEFAULT_STUCK_MINUTES) * MINUTE_MS;\n  return (rows || []).filter((row) => {\n    if (text(row.status) !== STATUS.POSTING) return false;\n    const updatedAt = parseBangkokTime(row.updated_at);\n    return Number.isFinite(updatedAt) && nowMs - updatedAt > limitMs;\n  });\n}\n\n// แพลตฟอร์มที่ติ๊กไว้และยังไม่มีลิงก์ (ข้ามแพลตฟอร์มที่โพสต์สำเร็จแล้วเสมอ)\nfunction platformsToPost(row) {\n  return PLATFORM_KEYS.filter((key) => toBool(row[key]) && isBlank(row[`${key}_url`]));\n}\n\nconst REQUIRED_TEXT_BY_PLATFORM = {\n  yt: [\"yt_title\", \"yt_description\"],\n  ig: [\"ig_caption\"],\n  tt: [\"tt_caption\"],\n};\n\nfunction validateForPublish(row, platformKeys) {\n  if (isBlank(row.drive_file_id)) return \"ไม่มี drive_file_id\";\n  if (!PLATFORM_KEYS.some((key) => toBool(row[key]))) return \"ไม่ได้ติ๊กแพลตฟอร์มใดเลย\";\n  for (const key of platformKeys) {\n    const missing = REQUIRED_TEXT_BY_PLATFORM[key].filter((column) => isBlank(row[column]));\n    if (missing.length) return `ช่อง ${missing.join(\", \")} ว่าง`;\n  }\n  return \"\";\n}\n\n// ตั้งแถวที่มีปัญหาเป็น failed ครั้งเดียว เพื่อไม่ให้แจ้งเตือนซ้ำทุก 15 นาที\nfunction problemRowUpdates(invalidRows, stuckRows, nowMs) {\n  const updatedAt = formatBangkok(nowMs);\n  const invalid = invalidRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"publish_at อ่านไม่ออก ใช้รูปแบบ YYYY-MM-DD HH:mm แล้วตั้ง status เป็น ready ใหม่\",\n    updated_at: updatedAt,\n  }));\n  const stuck = stuckRows.map((row) => ({\n    id: row.id,\n    status: STATUS.FAILED,\n    error: \"ค้างสถานะ posting ตรวจใน Upload-Post ก่อน แล้วค่อยตั้ง ready ใหม่ (แพลตฟอร์มที่มีลิงก์แล้วจะไม่ถูกโพสต์ซ้ำ)\",\n    updated_at: updatedAt,\n  }));\n  return invalid.concat(stuck);\n}\n\nfunction lockRowUpdate(row, nowMs) {\n  return {\n    id: row.id,\n    status: STATUS.POSTING,\n    attempts: toInt(row.attempts) + 1,\n    updated_at: formatBangkok(nowMs),\n  };\n}\n\n// ---------- ข้อมูลที่ส่งให้ Upload-Post ----------\n// ชื่อฟิลด์อ้างอิงจาก SDK ทางการ (npm: upload-post) ฟังก์ชัน upload() และ _addXxxParams()\n\nfunction youtubeFields(row, settings) {\n  return {\n    title: text(row.yt_title),\n    description: text(row.yt_description),\n    privacyStatus: settings.yt_privacy || \"public\",\n    selfDeclaredMadeForKids: String(settingBool(settings, \"yt_made_for_kids\", false)),\n    categoryId: settings.yt_category_id || \"22\",\n  };\n}\n\nfunction instagramFields(row, settings) {\n  return {\n    title: text(row.ig_caption),\n    media_type: \"REELS\",\n    share_to_feed: String(settingBool(settings, \"ig_share_to_feed\", true)),\n  };\n}\n\nfunction tiktokFields(row, settings) {\n  return {\n    title: text(row.tt_caption),\n    privacy_level: settings.tt_privacy || \"PUBLIC_TO_EVERYONE\",\n    disable_comment: String(settingBool(settings, \"tt_disable_comment\", false)),\n    disable_duet: String(settingBool(settings, \"tt_disable_duet\", false)),\n    disable_stitch: String(settingBool(settings, \"tt_disable_stitch\", false)),\n  };\n}\n\nconst FIELD_BUILDERS = { yt: youtubeFields, ig: instagramFields, tt: tiktokFields };\n\n// 1 item ต่อ 1 แพลตฟอร์ม เพื่อให้แต่ละแพลตฟอร์มสำเร็จหรือล้มเหลวแยกกันได้\nfunction buildUploadJob(key, row, settings) {\n  return {\n    key,\n    platform: PLATFORMS[key].name,\n    label: PLATFORMS[key].label,\n    // attempts ทำให้ key เปลี่ยนเมื่อเราตั้งใจลองใหม่ แต่ซ้ำกันถ้า n8n ส่ง request เดิมซ้ำ\n    idempotency_key: `${row.id}-${key}-${toInt(row.attempts)}`,\n    fields: FIELD_BUILDERS[key](row, settings),\n  };\n}\n\n// ---------- อ่านผลจาก Upload-Post ----------\n\nfunction pickFirst(...values) {\n  return values.find((value) => !isBlank(value)) || \"\";\n}\n\n// รูปแบบผลรายแพลตฟอร์มในคำตอบของ Upload-Post ยังไม่มีเอกสารยืนยัน จึงหาหลายตำแหน่งที่เป็นไปได้\nfunction findPlatformResult(response, platformName) {\n  if (!response || typeof response !== \"object\") return null;\n  const data = response.data && typeof response.data === \"object\" ? response.data : {};\n  const keyed = [response.results, data.results, response.result, data.result];\n  for (const container of keyed) {\n    if (container && !Array.isArray(container) && container[platformName]) return container[platformName];\n  }\n  const lists = [data.platforms, response.platforms, response.results, data.results];\n  for (const list of lists) {\n    if (!Array.isArray(list)) continue;\n    const match = list.find((item) => item && (item.name === platformName || item.platform === platformName));\n    if (match) return match;\n  }\n  return null;\n}\n\nfunction resultUrl(result) {\n  if (!result) return \"\";\n  return pickFirst(result.url, result.post_url, result.platform_post_url, result.permalink);\n}\n\nfunction resultError(result) {\n  if (!result) return \"\";\n  return pickFirst(result.error, result.error_message, result.success === false ? result.message : \"\");\n}\n\nfunction uploadStatus(response) {\n  const data = response && response.data && typeof response.data === \"object\" ? response.data : {};\n  return text(pickFirst(response && response.status, data.status)).toLowerCase();\n}\n\nfunction placeholderUrl(requestId) {\n  return `${PLACEHOLDER_URL_PREFIX}${text(requestId) || \"unknown\"}`;\n}\n\nfunction success(url, requestId) {\n  return { finished: true, ok: true, url: url || placeholderUrl(requestId), error: \"\" };\n}\n\nfunction failure(message) {\n  return { finished: true, ok: false, url: \"\", error: message };\n}\n\n// ตีความคำตอบแรกตอนส่งไฟล์: ได้ request_id ไปรอผล หรือรู้ผลทันที\nfunction interpretUploadResponse(response, platformName) {\n  if (!response || response.error) {\n    const message = response && response.error && (response.error.message || response.error);\n    return { ...failure(`ส่งไฟล์ไม่สำเร็จ: ${text(message) || \"ไม่ทราบสาเหตุ\"}`), requestId: \"\" };\n  }\n  const requestId = text(response.request_id);\n  const immediate = findPlatformResult(response, platformName);\n  if (immediate) return { ...evaluateResult(immediate, requestId), requestId };\n  if (requestId) return { finished: false, ok: false, url: \"\", error: \"\", requestId };\n  if (response.success === false) {\n    return { ...failure(`Upload-Post ตอบว่าไม่สำเร็จ: ${text(response.message)}`), requestId: \"\" };\n  }\n  return { ...failure(\"Upload-Post ไม่ส่ง request_id กลับมา\"), requestId: \"\" };\n}\n\nfunction evaluateResult(result, requestId) {\n  const error = resultError(result);\n  if (result.success === false || error) return failure(error || \"แพลตฟอร์มปฏิเสธโพสต์\");\n  return success(resultUrl(result), requestId);\n}\n\n// ตีความผลการเช็กสถานะแต่ละรอบ; finished=false หมายถึงให้รอแล้วถามใหม่\nfunction evaluateStatus(response, platformName, requestId, elapsedMs, timeoutMinutes) {\n  const status = uploadStatus(response);\n  const result = findPlatformResult(response, platformName);\n\n  if (UPLOAD_SUCCESS_STATUSES.includes(status)) {\n    return result ? evaluateResult(result, requestId) : success(\"\", requestId);\n  }\n  if (UPLOAD_FAILURE_STATUSES.includes(status)) {\n    return failure(resultError(result) || `Upload-Post รายงานสถานะ ${status}`);\n  }\n  if (UPLOAD_OTHER_FINAL_STATUSES.includes(status)) {\n    // ไม่ควรเกิดเพราะเราไม่ได้ตั้งเวลาใน Upload-Post; ใส่ลิงก์สำรองไว้กันโพสต์ซ้ำ แล้วแจ้งให้คนตรวจ\n    return { ...success(\"\", requestId), error: `สถานะไม่คาดคิด: ${status} ตรวจใน Upload-Post` };\n  }\n  const timeoutMs = (timeoutMinutes || DEFAULT_POLL_TIMEOUT_MINUTES) * MINUTE_MS;\n  if (elapsedMs >= timeoutMs) {\n    // ไม่รู้ผลแน่ชัด: ถือว่าอาจโพสต์ไปแล้ว เพื่อไม่ให้ระบบโพสต์ซ้ำเอง\n    return { ...success(\"\", requestId), error: \"หมดเวลารอผล ตรวจใน Upload-Post ด้วยตัวเอง\" };\n  }\n  return { finished: false, ok: false, url: \"\", error: \"\" };\n}\n\n// ---------- สรุปผลทั้งแถว ----------\n\nfunction outcomeFor(remaining, hasAnyUrl, attempts, maxAttempts) {\n  if (remaining.length === 0) return STATUS.DONE;\n  if (attempts < maxAttempts) return STATUS.READY;\n  return hasAnyUrl ? STATUS.PARTIAL : STATUS.FAILED;\n}\n\n// results: [{ key, ok, url, error }] ของรอบนี้; คืนข้อมูลที่จะเขียนลงชีตและผลสรุป\nfunction computeFinalState(row, results, maxAttempts, nowMs) {\n  const update = { id: row.id, updated_at: formatBangkok(nowMs) };\n  const merged = { ...row };\n  const errors = [];\n\n  for (const result of results || []) {\n    if (result.ok) {\n      update[`${result.key}_url`] = result.url;\n      merged[`${result.key}_url`] = result.url;\n    }\n    if (result.error) errors.push(`${PLATFORMS[result.key].label}: ${result.error}`);\n  }\n\n  const remaining = platformsToPost(merged);\n  const hasAnyUrl = PLATFORM_KEYS.some((key) => !isBlank(merged[`${key}_url`]));\n  const attempts = toInt(row.attempts);\n  const limit = maxAttempts || DEFAULT_MAX_ATTEMPTS;\n\n  update.status = outcomeFor(remaining, hasAnyUrl, attempts, limit);\n  update.error = errors.join(\" | \");\n  return { update, remaining, attempts, maxAttempts: limit };\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    PLACEHOLDER_URL_PREFIX,\n    findDueRow,\n    findStuckRows,\n    platformsToPost,\n    validateForPublish,\n    problemRowUpdates,\n    lockRowUpdate,\n    buildUploadJob,\n    findPlatformResult,\n    interpretUploadResponse,\n    evaluateStatus,\n    computeFinalState,\n  };\n}\n\n// ===== notify.js =====\n// ข้อความแจ้งเตือนทาง Telegram (ข้อความล้วน ไม่ใช้ Markdown เพื่อไม่ให้อักขระพิเศษในแคปชันทำให้ส่งพัง)\nif (typeof module !== \"undefined\" && typeof STATUS === \"undefined\") {\n  Object.assign(globalThis, require(\"./common.js\"));\n}\n\n// Telegram node ส่งแบบ HTML จึงต้อง escape อักขระพิเศษจากแคปชันและชื่อไฟล์\nfunction escapeHtml(value) {\n  return String(value).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n}\n\nfunction intakeMessage(rows) {\n  const lines = rows.map((row) => `• ${row.id}  ${row.file_name}`);\n  return [\n    `📥 พบคลิปใหม่ ${rows.length} คลิป`,\n    ...lines,\n    \"\",\n    \"กรอก brief และ publish_at ในชีต queue แล้ว AI จะเขียนแคปชันให้\",\n  ].join(\"\\n\");\n}\n\nfunction captionMessage(updates) {\n  const ready = updates.filter((update) => update.status === STATUS.REVIEW);\n  const failed = updates.filter((update) => update.status === STATUS.FAILED);\n  const lines = [];\n  if (ready.length) {\n    lines.push(`✍️ แคปชันพร้อมตรวจ ${ready.length} คลิป: ${ready.map((u) => u.id).join(\", \")}`);\n    lines.push(\"ตรวจและแก้ในชีต แล้วเปลี่ยน status เป็น ready\");\n  }\n  for (const update of failed) lines.push(`⚠️ ${update.id} เขียนแคปชันไม่สำเร็จ: ${update.error}`);\n  return lines.join(\"\\n\");\n}\n\nconst OUTCOME_HEADERS = {\n  [STATUS.DONE]: \"✅ โพสต์ครบแล้ว\",\n  [STATUS.READY]: \"🔁 โพสต์ยังไม่ครบ ระบบจะลองใหม่รอบถัดไป\",\n  [STATUS.PARTIAL]: \"⚠️ โพสต์ได้บางแพลตฟอร์ม (ลองครบจำนวนครั้งแล้ว)\",\n  [STATUS.FAILED]: \"❌ โพสต์ไม่สำเร็จ (ลองครบจำนวนครั้งแล้ว)\",\n};\n\nfunction publishMessage(row, finalState) {\n  const { update, attempts, maxAttempts } = finalState;\n  const lines = [`${OUTCOME_HEADERS[update.status]}`, `${row.id}  ${text(row.file_name)}`];\n  for (const key of PLATFORM_KEYS) {\n    const url = update[`${key}_url`] || row[`${key}_url`];\n    if (!isBlank(url)) lines.push(`${PLATFORMS[key].label}: ${url}`);\n  }\n  if (update.error) lines.push(`ปัญหา: ${update.error}`);\n  if (update.status !== STATUS.DONE) lines.push(`ครั้งที่ ${attempts}/${maxAttempts}`);\n  return lines.join(\"\\n\");\n}\n\nfunction problemRowsMessage(updates) {\n  return updates.map((update) => `⚠️ ${update.id} ถูกตั้งเป็น failed: ${update.error}`).join(\"\\n\");\n}\n\nfunction invalidRowMessage(row, reason) {\n  return `⚠️ ${row.id} โพสต์ไม่ได้: ${reason} (ตั้งเป็น failed แล้ว แก้ในชีตแล้วตั้ง ready ใหม่)`;\n}\n\nif (typeof module !== \"undefined\") {\n  module.exports = {\n    escapeHtml,\n    intakeMessage,\n    captionMessage,\n    publishMessage,\n    problemRowsMessage,\n    invalidRowMessage,\n  };\n}\n\n// ===== node =====\nconst settings = parseSettings($('อ่านชีต settings').all().map((item) => item.json));\nconst row = { ...$('เลือกคลิปที่ถึงเวลา').first().json.row, ...$('เตรียมล็อกแถว').first().json };\nconst results = $input.all().map((item) => item.json);\nconst state = computeFinalState(row, results, settingNumber(settings, \"max_attempts\", 3), Date.now());\nreturn [{ json: { update: state.update, text: escapeHtml(publishMessage(row, state)), done: state.update.status === STATUS.DONE, monthFolder: bangkokMonthFolderName(Date.now()), fileId: row.drive_file_id } }];\n"
+      }
+    },
+    {
+      "id": "abc4e133-623c-59a9-5c65-47a8b7e9c701",
+      "name": "เตรียมบันทึกผล",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -250
+      ],
+      "parameters": {
+        "jsCode": "\n// ===== node =====\nreturn [{ json: $input.first().json.update }];\n"
+      }
+    },
+    {
+      "id": "dccd927b-71ed-094d-8a43-34630985d31f",
+      "name": "บันทึกผลลงชีต",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2640,
+        -250
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "queue"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "e6270e09-3808-5e68-d210-d120c55c046d",
+      "name": "ข้อความผลโพสต์",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        -250
+      ],
+      "parameters": {
+        "jsCode": "\n// ===== node =====\nreturn [{ json: { text: $('สรุปผลทั้งคลิป').first().json.text } }];\n"
+      }
+    },
+    {
+      "id": "6176f9cf-4e85-85ec-d9b5-f3db584f82ae",
+      "name": "แจ้งผลโพสต์",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3080,
+        -250
+      ],
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "id": "348c51a2-bbd9-5154-284b-921fe7f486c1",
+      "name": "โพสต์ครบไหม",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2420,
+        -100
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.done ? 0 : 1 }}"
+      }
+    },
+    {
+      "id": "afaa5c68-3013-04b5-cb7b-6501a94b041d",
+      "name": "หาโฟลเดอร์เดือนนี้",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2640,
+        -100
+      ],
+      "parameters": {
+        "resource": "fileFolder",
+        "operation": "search",
+        "searchMethod": "name",
+        "queryString": "={{ $json.monthFolder }}",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "mode": "id",
+            "value": "={{ $env.DRIVE_POSTED_FOLDER_ID }}"
+          },
+          "whatToSearch": "folders"
+        },
+        "options": {
+          "fields": [
+            "id",
+            "name"
+          ]
+        }
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "",
+          "name": "Google Drive account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "f179b1b6-fae3-6ebe-eba6-e7c19ff44035",
+      "name": "มีโฟลเดอร์แล้วไหม",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "\n// ===== node =====\n// ค้นหาด้วยชื่อเป็นแบบ \"มีคำนี้\" จึงต้องเช็กชื่อตรงตัวอีกชั้น\nconst name = $('สรุปผลทั้งคลิป').first().json.monthFolder;\nconst match = $input.all().map((item) => item.json).find((folder) => folder.name === name);\nreturn [{ json: { folderId: match ? match.id : \"\", name } }];\n"
+      }
+    },
+    {
+      "id": "b2abc2ec-9b71-503a-3d44-3ca3e16c5a3b",
+      "name": "ต้องสร้างโฟลเดอร์ไหม",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3080,
+        -100
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.folderId ? 0 : 1 }}"
+      }
+    },
+    {
+      "id": "f7776c08-8b5f-35a8-634a-5a62c15c3717",
+      "name": "สร้างโฟลเดอร์เดือน",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "resource": "folder",
+        "operation": "create",
+        "name": "={{ $json.name }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.DRIVE_POSTED_FOLDER_ID }}"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "id": "30708c26-a082-6134-0278-a8079ee43f0b",
+      "name": "ย้ายไฟล์ไป posted",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        3520,
+        -100
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "move",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('สรุปผลทั้งคลิป').first().json.fileId }}"
+        },
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.folderId || $json.id }}"
+        }
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "",
+          "name": "Google Drive account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "อ่านชีต queue": {
+      "main": [
+        [
+          {
+            "node": "หาแถวที่มีปัญหา",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "เลือกคลิปที่ถึงเวลา",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "หาแถวที่มีปัญหา": {
+      "main": [
+        [
+          {
+            "node": "ตั้งแถวมีปัญหาเป็น failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ตั้งแถวมีปัญหาเป็น failed": {
+      "main": [
+        [
+          {
+            "node": "ข้อความแถวมีปัญหา",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ข้อความแถวมีปัญหา": {
+      "main": [
+        [
+          {
+            "node": "แจ้งแถวมีปัญหา",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ข้อมูลครบไหม": {
+      "main": [
+        [
+          {
+            "node": "เตรียมล็อกแถว",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "เตรียม failed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "เตรียม done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "เตรียม done": {
+      "main": [
+        [
+          {
+            "node": "บันทึก done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ทุก 15 นาที": {
+      "main": [
+        [
+          {
+            "node": "อ่านชีต settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "อ่านชีต settings": {
+      "main": [
+        [
+          {
+            "node": "อ่านชีต queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "เลือกคลิปที่ถึงเวลา": {
+      "main": [
+        [
+          {
+            "node": "ข้อมูลครบไหม",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "เตรียม failed": {
+      "main": [
+        [
+          {
+            "node": "บันทึก failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "บันทึก failed": {
+      "main": [
+        [
+          {
+            "node": "ข้อความข้อมูลไม่ครบ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ข้อความข้อมูลไม่ครบ": {
+      "main": [
+        [
+          {
+            "node": "แจ้งข้อมูลไม่ครบ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "เตรียมล็อกแถว": {
+      "main": [
+        [
+          {
+            "node": "ล็อกแถว (posting)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ล็อกแถว (posting)": {
+      "main": [
+        [
+          {
+            "node": "โหลดวิดีโอจาก Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "โหลดวิดีโอจาก Drive": {
+      "main": [
+        [
+          {
+            "node": "แยกงานรายแพลตฟอร์ม",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "แยกงานรายแพลตฟอร์ม": {
+      "main": [
+        [
+          {
+            "node": "ทีละแพลตฟอร์ม",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ทีละแพลตฟอร์ม": {
+      "main": [
+        [
+          {
+            "node": "สรุปผลทั้งคลิป",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "แพลตฟอร์มไหน",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "แพลตฟอร์มไหน": {
+      "main": [
+        [
+          {
+            "node": "ส่ง YouTube",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ส่ง Instagram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ส่ง TikTok",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ส่ง YouTube": {
+      "main": [
+        [
+          {
+            "node": "อ่านผลการส่ง",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ส่ง Instagram": {
+      "main": [
+        [
+          {
+            "node": "อ่านผลการส่ง",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ส่ง TikTok": {
+      "main": [
+        [
+          {
+            "node": "อ่านผลการส่ง",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "อ่านผลการส่ง": {
+      "main": [
+        [
+          {
+            "node": "รู้ผลแล้วหรือยัง",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "รู้ผลแล้วหรือยัง": {
+      "main": [
+        [
+          {
+            "node": "ทีละแพลตฟอร์ม",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "รอ 30 วินาที",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "รอ 30 วินาที": {
+      "main": [
+        [
+          {
+            "node": "ถามสถานะ Upload-Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ถามสถานะ Upload-Post": {
+      "main": [
+        [
+          {
+            "node": "อ่านสถานะ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "อ่านสถานะ": {
+      "main": [
+        [
+          {
+            "node": "รู้ผลแล้วหรือยัง",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "สรุปผลทั้งคลิป": {
+      "main": [
+        [
+          {
+            "node": "เตรียมบันทึกผล",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "โพสต์ครบไหม",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "เตรียมบันทึกผล": {
+      "main": [
+        [
+          {
+            "node": "บันทึกผลลงชีต",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "บันทึกผลลงชีต": {
+      "main": [
+        [
+          {
+            "node": "ข้อความผลโพสต์",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ข้อความผลโพสต์": {
+      "main": [
+        [
+          {
+            "node": "แจ้งผลโพสต์",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "โพสต์ครบไหม": {
+      "main": [
+        [
+          {
+            "node": "หาโฟลเดอร์เดือนนี้",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "หาโฟลเดอร์เดือนนี้": {
+      "main": [
+        [
+          {
+            "node": "มีโฟลเดอร์แล้วไหม",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "มีโฟลเดอร์แล้วไหม": {
+      "main": [
+        [
+          {
+            "node": "ต้องสร้างโฟลเดอร์ไหม",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ต้องสร้างโฟลเดอร์ไหม": {
+      "main": [
+        [
+          {
+            "node": "ย้ายไฟล์ไป posted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "สร้างโฟลเดอร์เดือน",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "สร้างโฟลเดอร์เดือน": {
+      "main": [
+        [
+          {
+            "node": "ย้ายไฟล์ไป posted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Bangkok",
+    "errorWorkflow": "vpErrorHandler01"
+  },
+  "pinData": {},
+  "tags": []
+}
