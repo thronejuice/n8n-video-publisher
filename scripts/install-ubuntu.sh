@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# ติดตั้ง n8n-video-publisher บน Ubuntu ในคำสั่งเดียว: ตรวจ Docker, สร้าง .env พร้อมกุญแจ, เปิด n8n
+# ใช้: bash scripts/install-ubuntu.sh   (รันซ้ำได้ ไม่ทับ .env และกุญแจเดิม)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+info() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+fail() { printf '\n❌ %s\n' "$*" >&2; exit 1; }
+
+install_docker() {
+  info "ติดตั้ง Docker (ต้องใช้รหัสผ่าน sudo)"
+  curl -fsSL https://get.docker.com | sudo sh
+  sudo usermod -aG docker "$USER"
+}
+
+# ผู้ใช้ที่เพิ่งถูกเพิ่มเข้ากลุ่ม docker ต้อง log in ใหม่ก่อน จึงใช้ sudo ไปก่อนในรอบนี้
+docker_cmd() {
+  if docker info >/dev/null 2>&1; then docker "$@"; else sudo docker "$@"; fi
+}
+
+ensure_docker() {
+  if ! command -v docker >/dev/null 2>&1; then install_docker; fi
+  if ! docker_cmd info >/dev/null 2>&1; then
+    info "เปิด Docker service"
+    sudo systemctl enable --now docker || true
+  fi
+  docker_cmd info >/dev/null 2>&1 || fail "Docker ไม่ทำงาน ลองรัน: sudo systemctl status docker"
+  docker_cmd compose version >/dev/null 2>&1 || fail "ไม่พบ docker compose ให้ติดตั้งตาม https://docs.docker.com/engine/install/ubuntu/"
+  info "✅ Docker พร้อมใช้งาน: $(docker_cmd compose version)"
+}
+
+# สร้าง .env ครั้งแรกเท่านั้น เพื่อไม่ให้กุญแจเดิมถูกเปลี่ยน (เปลี่ยนแล้ว credentials เดิมจะใช้ไม่ได้)
+ensure_env() {
+  if [ -f .env ]; then
+    info "✅ มีไฟล์ .env อยู่แล้ว ไม่แก้ไข"
+    return
+  fi
+  local key
+  key="$(openssl rand -hex 32)"
+  sed "s/^N8N_ENCRYPTION_KEY=.*/N8N_ENCRYPTION_KEY=${key}/" .env.example > .env
+  chmod 600 .env
+  info "✅ สร้าง .env และกุญแจเข้ารหัสแล้ว: จดค่า N8N_ENCRYPTION_KEY ใน $ROOT/.env เก็บไว้ในที่ปลอดภัย"
+}
+
+wait_for_n8n() {
+  info "รอ n8n เริ่มทำงาน..."
+  for _ in $(seq 1 60); do
+    if curl -fsS http://localhost:5678/healthz >/dev/null 2>&1; then
+      info "✅ n8n พร้อมแล้วที่ http://localhost:5678"
+      return
+    fi
+    sleep 2
+  done
+  docker_cmd compose logs --tail 40 n8n || true
+  fail "n8n ไม่ตอบภายใน 2 นาที ดู log ด้านบน"
+}
+
+ensure_docker
+ensure_env
+info "เปิด n8n"
+docker_cmd compose up -d
+wait_for_n8n
+
+cat <<'EOF'
+
+ขั้นต่อไป (ทำในเบราว์เซอร์ ตาม README):
+  1. เปิด http://localhost:5678 แล้วสร้างบัญชี owner
+  2. เตรียม Google Sheet และโฟลเดอร์ Drive แล้วกรอก ID ใน .env (README ขั้นตอนที่ 3–4)
+     จากนั้นรันสคริปต์นี้อีกครั้งเพื่อให้ n8n อ่านค่าใหม่
+  3. สร้าง credentials 6 ตัว ตั้งชื่อให้ตรงตาม README (ขั้นตอนที่ 6)
+  4. import workflow:  docker compose exec n8n n8n import:workflow --separate --input=/import
+EOF

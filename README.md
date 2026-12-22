@@ -23,6 +23,14 @@
 
 ## ติดตั้ง
 
+**ทางลัด:** สคริปต์นี้ทำขั้นตอนที่ 1, 2 และ 5 ให้ในคำสั่งเดียว (ติดตั้ง Docker ถ้ายังไม่มี, สร้าง `.env` พร้อมกุญแจ, เปิด n8n) แล้วทำต่อจากขั้นตอนที่ 3:
+
+```bash
+git clone https://github.com/thronejuice/n8n-video-publisher.git && cd n8n-video-publisher && bash scripts/install-ubuntu.sh
+```
+
+หลังกรอก ID ใน `.env` แล้ว ให้รัน `bash scripts/install-ubuntu.sh` อีกครั้ง เพื่อให้ n8n อ่านค่าใหม่ (สคริปต์ไม่ทับ `.env` เดิม)
+
 ### 1. ติดตั้ง Docker บน Ubuntu
 
 ทำตาม [คู่มือของ Docker](https://docs.docker.com/engine/install/ubuntu/) แล้วตรวจว่าใช้งานได้:
