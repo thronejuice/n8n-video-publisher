@@ -23,7 +23,7 @@ trap 'kill $MOCK_PID 2>/dev/null || true' EXIT
 sleep 1
 
 $N8N_BIN import:workflow --separate --input="$WORK/workflows" >/dev/null 2>&1
-for id in vpIntake00000001 vpCaption0000001 vpPublisher00001; do
+for id in vpIntake00000001 vpCaption0000001 vpPublisher00001 vpErrorHandler01 vpBackup00000001; do
   $N8N_BIN execute --id "$id" --rawOutput >"$WORK/$id.json" 2>"$WORK/$id.log" || true
 done
 

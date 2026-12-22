@@ -57,6 +57,22 @@ function invalidRowMessage(row, reason) {
   return `⚠️ ${row.id} โพสต์ไม่ได้: ${reason} (ตั้งเป็น failed แล้ว แก้ในชีตแล้วตั้ง ready ใหม่)`;
 }
 
+const MAX_ERROR_CHARS = 1000;
+
+// n8n ส่งรายละเอียดมาใน execution เมื่อ node พัง แต่ส่งมาใน trigger เมื่อตัว trigger เองพัง
+function errorMessage({ execution, trigger, workflow }) {
+  const error = (execution && execution.error) || (trigger && trigger.error) || {};
+  const lines = [
+    "🚨 workflow ทำงานผิดพลาด",
+    `workflow: ${(workflow && workflow.name) || "-"}`,
+    `node: ${(execution && execution.lastNodeExecuted) || (error.node && error.node.name) || "-"}`,
+    // ตัดความยาว เพราะ Telegram ไม่รับข้อความเกิน 4096 ตัวอักษร
+    `ข้อความ: ${truncateChars(error.message || "-", MAX_ERROR_CHARS)}`,
+  ];
+  if (execution && execution.url) lines.push(`ดูรายละเอียด: ${execution.url}`);
+  return lines.join("\n");
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     escapeHtml,
@@ -65,5 +81,6 @@ if (typeof module !== "undefined") {
     publishMessage,
     problemRowsMessage,
     invalidRowMessage,
+    errorMessage,
   };
 }

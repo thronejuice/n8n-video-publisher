@@ -105,5 +105,25 @@ check("Upload-Post: YouTube มี title, privacyStatus, user และไฟล
 check("Upload-Post: ใส่ Idempotency-Key ตาม attempts", youtube && youtube.headers["idempotency-key"] === "VID-DUE-yt-1");
 check("Upload-Post: ถามสถานะซ้ำจนรู้ผล", requests.filter((r) => r.path === "/api/uploadposts/status").length >= 6);
 
+// ---------- Error handler ----------
+const errorHandler = loadExecution("vpErrorHandler01.json");
+expectSuccess("Error handler", errorHandler);
+if (errorHandler) {
+  const sent = outputItems(errorHandler, "แจ้ง Telegram");
+  const message = sent.length === 1 ? sent[0].text : "";
+  check("Error handler: แจ้งชื่อ workflow, node และข้อความที่ escape แล้ว", message.includes("1 · Intake") && message.includes("อ่านชีต queue") && message.includes("token &lt;expired&gt;"), JSON.stringify(sent));
+}
+
+// ---------- Backup ----------
+const backup = loadExecution("vpBackup00000001.json");
+expectSuccess("Backup", backup);
+if (backup) {
+  const uploaded = outputItems(backup, "อัปขึ้น Drive");
+  const { fileName, content = "null" } = uploaded[0] || {};
+  check("Backup: อัปโหลดไฟล์เดียวที่มีวันที่ในชื่อ", uploaded.length === 1 && /^n8n-workflows-\d{4}-\d{2}-\d{2}\.json$/.test(fileName), fileName);
+  const saved = JSON.parse(content);
+  check("Backup: ไฟล์มีครบทุก workflow", Array.isArray(saved) && saved.map((w) => w.id).join() === "wf-a,wf-b", content);
+}
+
 console.log(failures ? `\n${failures} รายการไม่ผ่าน` : "\nผ่านทั้งหมด");
 process.exit(failures ? 1 : 0);

@@ -128,7 +128,7 @@ docker compose exec n8n n8n import:workflow --separate --input=/import
    - ถ้าทดสอบ YouTube ให้ตั้ง `yt_privacy` เป็น `private` ในแท็บ `settings`
    - ตั้ง `publish_at` เป็นเวลาที่ผ่านไปแล้ว และเปลี่ยนสถานะเป็น `ready`
    - รัน **3 · Publisher**
-4. เมื่อทุกอย่างถูกต้องแล้ว ให้กด **Publish** (เปิดใช้งาน) ใน workflow 1, 2, 3 และ 5 ส่วน workflow 4 ไม่ต้องเปิด เพราะ workflow อื่นจะเรียกใช้เองเมื่อเกิดข้อผิดพลาด
+4. เมื่อทุกอย่างถูกต้องแล้ว ให้กด **Publish** (เปิดใช้งาน) ครบทั้ง 5 workflow โดยเริ่มจาก workflow 4 ถ้าไม่ Publish workflow 4 n8n จะไม่ส่งแจ้งเตือนเมื่อ workflow อื่นพัง
 
 ### 9. ปิดโหมด sleep
 
@@ -204,4 +204,4 @@ npm test && npm run build
 
 - **รูปแบบผลลัพธ์ของ Upload-Post**: ฟิลด์ที่ส่งไปตรวจกับ SDK ทางการแล้ว แต่ยังไม่ได้ทดสอบกับบัญชีจริง ส่วนรูปแบบคำตอบของ endpoint สถานะไม่มีเอกสารละเอียด ระบบจึงอ่านแบบยืดหยุ่น ถ้าลิงก์ในชีตขึ้นต้นด้วย `upload-post:` บ่อย แปลว่าควรปรับฟังก์ชัน `findPlatformResult` ใน `src/lib/publish.js`
 - **Claude**: ใช้ `claude-sonnet-5-5` และเปิด server-side fallback ไว้ ถ้าคำขอถูกปฏิเสธ (refusal) API จะส่งต่อให้โมเดลสำรองเอง ถ้าไม่ต้องการ ให้ลบ `fallbacks` และ header `anthropic-beta` ออกจาก `scripts/build-workflows.mjs`
-- **ยังไม่ได้ทดสอบกับบริการจริง**: ทดสอบแล้วด้วย unit test และ n8n จริงที่ต่อกับ mock server แต่ยังไม่ได้ยิง Google, Telegram, Upload-Post หรือ Anthropic จริง ส่วน workflow 4 (Error handler) และ 5 (Backup) ยังไม่ได้รันทดสอบ ให้ทดสอบตามขั้นตอนที่ 8 ก่อนเปิดใช้งาน
+- **ยังไม่ได้ทดสอบกับบริการจริง**: ทดสอบแล้วด้วย unit test และ n8n จริงที่ต่อกับ mock server แต่ยังไม่ได้ยิง Google, Telegram, Upload-Post หรือ Anthropic จริง ส่วน workflow 4 (Error handler) และ 5 (Backup) ทดสอบบน n8n 2.50.16 แล้ว แต่ยังไม่ได้รันบน 3.6.8 ให้ทดสอบตามขั้นตอนที่ 8 ก่อนเปิดใช้งาน

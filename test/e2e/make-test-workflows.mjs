@@ -48,6 +48,16 @@ const FIXTURES = {
     { id: "file-brand-new-123456", name: "fresh.mov", mimeType: "video/quicktime" },
     { id: "file-doc", name: "notes.txt", mimeType: "text/plain" },
   ],
+  failedExecution: [
+    {
+      execution: { id: "231", url: "http://localhost:5678/execution/231", lastNodeExecuted: "อ่านชีต queue", error: { message: "token <expired>" }, mode: "trigger" },
+      workflow: { id: "vpIntake00000001", name: "1 · Intake" },
+    },
+  ],
+  n8nWorkflows: [
+    { id: "wf-a", name: "Workflow A", nodes: [] },
+    { id: "wf-b", name: "Workflow B", nodes: [] },
+  ],
 };
 
 function itemsLiteral(rows) {
@@ -86,6 +96,15 @@ function mockGoogleDrive(node) {
       `return [{ json: { id: "file-due" }, binary: { data: { data: "${FAKE_VIDEO_BASE64}", mimeType: "video/mp4", fileName: "due.mp4" } } }];`,
     );
   }
+  if (operation === "upload") {
+    // คืนเนื้อไฟล์ที่จะอัปโหลด เพื่อให้ check-results.mjs ตรวจได้
+    return replaceWithCode(
+      node,
+      `const file = $input.first().binary.data;
+const content = (await this.helpers.getBinaryDataBuffer(0, "data")).toString("utf8");
+return [{ json: { fileName: file.fileName, content } }];`,
+    );
+  }
   if (resource === "folder") return replaceWithCode(node, 'return [{ json: { id: "folder-new", name: $input.first().json.name } }];');
   return replaceWithCode(node, "return $input.all().map((item) => ({ json: { ...item.json, moved: true } }));");
 }
@@ -109,6 +128,10 @@ function transform(node) {
       return replaceWithCode(node, "return $input.all();");
     case "n8n-nodes-base.httpRequest":
       return mockHttp(node);
+    case "n8n-nodes-base.n8n":
+      return replaceWithCode(node, itemsLiteral(FIXTURES.n8nWorkflows));
+    case "n8n-nodes-base.errorTrigger":
+      return replaceWithCode(node, itemsLiteral(FIXTURES.failedExecution));
     case "n8n-nodes-base.wait":
       return { ...node, parameters: { ...node.parameters, amount: 1 } };
     case "n8n-nodes-base.scheduleTrigger":
@@ -122,7 +145,14 @@ function transform(node) {
 mkdirSync(OUT_DIR, { recursive: true });
 for (const file of readdirSync(join(ROOT, "workflows")).filter((name) => name.endsWith(".json"))) {
   const workflow = JSON.parse(readFileSync(join(ROOT, "workflows", file), "utf8"));
+  const errorTrigger = workflow.nodes.find((node) => node.type === "n8n-nodes-base.errorTrigger");
   workflow.nodes = workflow.nodes.map(transform);
+  if (errorTrigger) {
+    // Error Trigger รันจาก `n8n execute` ไม่ได้ จึงเริ่มด้วย manual trigger แล้วส่งข้อมูลจำลองแทน
+    const start = "เริ่มทดสอบ";
+    workflow.nodes.unshift({ id: "e2e-start", name: start, type: "n8n-nodes-base.manualTrigger", typeVersion: 1, position: [-220, 0], parameters: {} });
+    workflow.connections[start] = { main: [[{ node: errorTrigger.name, type: "main", index: 0 }]] };
+  }
   delete workflow.settings.errorWorkflow;
   writeFileSync(join(OUT_DIR, file), JSON.stringify(workflow, null, 2));
 }
