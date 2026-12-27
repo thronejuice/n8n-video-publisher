@@ -31,10 +31,24 @@ ensure_docker() {
   info "✅ Docker พร้อมใช้งาน: $(docker_cmd compose version)"
 }
 
+# เตือนอย่างเดียว ไม่เติมให้: ถ้า n8n เคยเปิดแล้ว กุญแจใหม่จะไม่ตรงกับกุญแจที่ n8n สร้างเก็บไว้เอง
+warn_if_key_empty() {
+  if grep -Eq "^N8N_ENCRYPTION_KEY=[\"']?[^\"'[:space:]#]" .env; then return; fi
+  cat >&2 <<'EOF'
+
+⚠️  N8N_ENCRYPTION_KEY ใน .env ยังว่าง n8n จะใช้กุญแจที่สร้างเองใน volume ถ้า volume หาย credentials ทั้งหมดจะใช้ไม่ได้
+   - ยังไม่เคยเปิด n8n: กด Ctrl+C ใส่ค่าจาก `openssl rand -hex 32` ใน .env แล้วรันสคริปต์นี้ใหม่
+   - เคยเปิด n8n แล้ว: ใช้ค่า encryptionKey เดิมจาก /home/node/.n8n/config ใน container ห้ามสร้างกุญแจใหม่
+   จะทำต่อใน 10 วินาที
+EOF
+  sleep 10
+}
+
 # สร้าง .env ครั้งแรกเท่านั้น เพื่อไม่ให้กุญแจเดิมถูกเปลี่ยน (เปลี่ยนแล้ว credentials เดิมจะใช้ไม่ได้)
 ensure_env() {
   if [ -f .env ]; then
     info "✅ มีไฟล์ .env อยู่แล้ว ไม่แก้ไข"
+    warn_if_key_empty
     return
   fi
   local key
