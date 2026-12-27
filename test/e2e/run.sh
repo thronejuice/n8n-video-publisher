@@ -13,7 +13,7 @@ export N8N_DIAGNOSTICS_ENABLED=false
 export N8N_BLOCK_ENV_ACCESS_IN_NODE=false
 export GENERIC_TIMEZONE=Asia/Bangkok
 export SHEET_ID=test DRIVE_INBOX_FOLDER_ID=test DRIVE_POSTED_FOLDER_ID=test DRIVE_BACKUP_FOLDER_ID=test
-export TELEGRAM_CHAT_ID=1 UPLOAD_POST_USER=test-profile
+export TELEGRAM_CHAT_ID=1 UPLOAD_POST_USER=test-profile FACEBOOK_PAGE_ID=test-page
 
 node "$ROOT/scripts/build-workflows.mjs" >/dev/null
 node "$ROOT/test/e2e/make-test-workflows.mjs" "$WORK/workflows" >/dev/null

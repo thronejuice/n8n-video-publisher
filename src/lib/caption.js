@@ -14,18 +14,20 @@ const LIMITS = {
   yt_description: 5000,
   ig_caption: 2200,
   tt_caption: 2200,
+  fb_caption: 2200,
 };
 const SHORTS_TAG = "#Shorts";
 
 const CAPTION_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["yt_title", "yt_description", "ig_caption", "tt_caption"],
+  required: ["yt_title", "yt_description", "ig_caption", "tt_caption", "fb_caption"],
   properties: {
     yt_title: { type: "string", description: "ชื่อคลิป YouTube Shorts ไม่เกิน 100 ตัวอักษร" },
     yt_description: { type: "string", description: "คำอธิบายคลิป YouTube" },
     ig_caption: { type: "string", description: "แคปชัน Instagram Reels พร้อมแฮชแท็ก" },
     tt_caption: { type: "string", description: "แคปชัน TikTok พร้อมแฮชแท็ก" },
+    fb_caption: { type: "string", description: "แคปชัน Facebook Reels พร้อมแฮชแท็ก" },
   },
 };
 
@@ -120,6 +122,7 @@ function finalizeCaptions(captions, settings) {
     yt_description: truncateChars(appendIfMissing(ytDescription, SHORTS_TAG), LIMITS.yt_description),
     ig_caption: truncateChars(appendHashtags(captions.ig_caption, fixed), LIMITS.ig_caption),
     tt_caption: truncateChars(appendHashtags(captions.tt_caption, fixed), LIMITS.tt_caption),
+    fb_caption: truncateChars(appendHashtags(captions.fb_caption, fixed), LIMITS.fb_caption),
   };
 }
 

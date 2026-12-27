@@ -16,6 +16,7 @@ const PLATFORMS = {
   yt: { name: "youtube", label: "YouTube" },
   ig: { name: "instagram", label: "Instagram" },
   tt: { name: "tiktok", label: "TikTok" },
+  fb: { name: "facebook", label: "Facebook" },
 };
 const PLATFORM_KEYS = Object.keys(PLATFORMS);
 
@@ -29,14 +30,17 @@ const QUEUE_COLUMNS = [
   "yt",
   "ig",
   "tt",
+  "fb",
   "status",
   "yt_title",
   "yt_description",
   "ig_caption",
   "tt_caption",
+  "fb_caption",
   "yt_url",
   "ig_url",
   "tt_url",
+  "fb_url",
   "attempts",
   "error",
   "updated_at",

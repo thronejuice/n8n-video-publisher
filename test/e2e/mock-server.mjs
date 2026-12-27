@@ -40,6 +40,7 @@ const CAPTIONS = {
   yt_description: "รีวิวกาแฟคั่วอ่อน #กาแฟ",
   ig_caption: "ลองแล้ว ชอบมาก ☕ #กาแฟ",
   tt_caption: "กาแฟดี <ต้องลอง> #กาแฟ",
+  fb_caption: "ใครชอบกาแฟคั่วอ่อนบ้าง #กาแฟ",
 };
 
 createServer(async (req, res) => {

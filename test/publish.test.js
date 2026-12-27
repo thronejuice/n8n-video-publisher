@@ -13,14 +13,17 @@ function readyRow(overrides) {
     yt: true,
     ig: "TRUE",
     tt: true,
+    fb: true,
     status: "ready",
     yt_title: "t",
     yt_description: "d",
     ig_caption: "i",
     tt_caption: "k",
+    fb_caption: "f",
     yt_url: "",
     ig_url: "",
     tt_url: "",
+    fb_url: "",
     attempts: 0,
     ...overrides,
   };
@@ -58,14 +61,15 @@ test("findStuckRows หาแถว posting ที่ค้างเกินก
 
 test("platformsToPost ข้ามแพลตฟอร์มที่ไม่ได้ติ๊กหรือมีลิงก์แล้ว", () => {
   const row = readyRow({ ig: false, yt_url: "https://youtu.be/x" });
-  assert.deepEqual(p.platformsToPost(row), ["tt"]);
+  assert.deepEqual(p.platformsToPost(row), ["tt", "fb"]);
 });
 
 test("validateForPublish ตรวจไฟล์ แพลตฟอร์ม และแคปชันที่ต้องใช้", () => {
-  assert.equal(p.validateForPublish(readyRow(), ["yt", "ig", "tt"]), "");
+  assert.equal(p.validateForPublish(readyRow(), ["yt", "ig", "tt", "fb"]), "");
   assert.match(p.validateForPublish(readyRow({ drive_file_id: "" }), ["yt"]), /drive_file_id/);
-  assert.match(p.validateForPublish(readyRow({ yt: false, ig: false, tt: false }), []), /ไม่ได้ติ๊ก/);
+  assert.match(p.validateForPublish(readyRow({ yt: false, ig: false, tt: false, fb: false }), []), /ไม่ได้ติ๊ก/);
   assert.match(p.validateForPublish(readyRow({ tt_caption: "" }), ["tt"]), /tt_caption/);
+  assert.match(p.validateForPublish(readyRow({ fb_caption: "" }), ["fb"]), /fb_caption/);
 });
 
 test("lockRowUpdate เพิ่ม attempts และตั้ง posting", () => {
@@ -166,6 +170,7 @@ test("computeFinalState: ครบทุกแพลตฟอร์ม = done", 
       { key: "yt", ok: true, url: "y", error: "" },
       { key: "ig", ok: true, url: "i", error: "" },
       { key: "tt", ok: true, url: "t", error: "" },
+      { key: "fb", ok: true, url: "f", error: "" },
     ],
     3,
     NOW,
@@ -181,6 +186,7 @@ test("computeFinalState: ขาดบางแพลตฟอร์มและ�
       { key: "yt", ok: true, url: "y", error: "" },
       { key: "ig", ok: false, url: "", error: "token หมดอายุ" },
       { key: "tt", ok: true, url: "t", error: "" },
+      { key: "fb", ok: true, url: "f", error: "" },
     ],
     3,
     NOW,
@@ -205,4 +211,15 @@ test("computeFinalState: ลองครบแล้ว = partial ถ้าม�
     NOW,
   );
   assert.equal(failed.update.status, "failed");
+});
+
+test("buildUploadJob: Facebook ส่งเป็น Reels ตัด title แต่เก็บแคปชันเต็ม และตั้งฉบับร่างได้", () => {
+  const caption = "ก".repeat(300);
+  const { platform, fields } = p.buildUploadJob("fb", readyRow({ fb_caption: caption }), {});
+  assert.equal(platform, "facebook");
+  assert.equal(fields.title.length, 255);
+  assert.equal(fields.facebook_description, caption);
+  assert.equal(fields.facebook_media_type, "REELS");
+  assert.equal(fields.video_state, "PUBLISHED");
+  assert.equal(p.buildUploadJob("fb", readyRow(), { fb_video_state: "DRAFT" }).fields.video_state, "DRAFT");
 });

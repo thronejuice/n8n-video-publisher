@@ -49,7 +49,7 @@ expectSuccess("Intake", intake);
 if (intake) {
   const rows = outputItems(intake, "สร้างแถวใหม่");
   check("Intake: สร้างแถวเฉพาะวิดีโอใหม่ 1 แถว", rows.length === 1 && rows[0].drive_file_id === "file-brand-new-123456", JSON.stringify(rows));
-  check("Intake: แถวใหม่มีสถานะ new และติ๊กครบ 3 แพลตฟอร์ม", rows[0] && rows[0].status === "new" && rows[0].yt && rows[0].ig && rows[0].tt);
+  check("Intake: แถวใหม่มีสถานะ new และติ๊กครบ 4 แพลตฟอร์ม", rows[0] && rows[0].status === "new" && rows[0].yt && rows[0].ig && rows[0].tt && rows[0].fb);
   check("Intake: ส่งข้อความแจ้ง", outputItems(intake, "แจ้ง Telegram").length === 1);
 }
 
@@ -88,7 +88,7 @@ for (const scenario of ["partial", "done"]) {
   const final = (outputItems(publisher, "สรุปผลทั้งคลิป")[0] || {}).update || {};
   if (scenario === "partial") {
     check("Publisher (partial): TikTok พลาดและยังลองได้ จึงกลับเป็น ready", final.status === "ready", JSON.stringify(final));
-    check("Publisher (partial): บันทึกลิงก์ YouTube และ Instagram", final.yt_url === "https://example.com/youtube/1" && final.ig_url === "https://example.com/instagram/1");
+    check("Publisher (partial): บันทึกลิงก์ YouTube, Instagram และ Facebook", final.yt_url === "https://example.com/youtube/1" && final.ig_url === "https://example.com/instagram/1" && final.fb_url === "https://example.com/facebook/1");
     check("Publisher (partial): บันทึกสาเหตุที่ TikTok พลาด", /TikTok: TikTok token expired/.test(final.error || ""));
     check("Publisher (partial): ไม่ย้ายไฟล์เมื่อยังโพสต์ไม่ครบ", !nodeRan(publisher, "ย้ายไฟล์ไป posted"));
   } else {
@@ -100,10 +100,12 @@ for (const scenario of ["partial", "done"]) {
 
 const uploads = requests.filter((r) => r.path === "/api/upload");
 const youtube = uploads.find((r) => r.fields["platform[]"] === "youtube");
-check("Upload-Post: ส่งไฟล์ 3 แพลตฟอร์มแยกกัน", ["youtube", "instagram", "tiktok"].every((p) => uploads.some((r) => r.fields["platform[]"] === p)));
+check("Upload-Post: ส่งไฟล์ 4 แพลตฟอร์มแยกกัน", ["youtube", "instagram", "tiktok", "facebook"].every((p) => uploads.some((r) => r.fields["platform[]"] === p)));
 check("Upload-Post: YouTube มี title, privacyStatus, user และไฟล์วิดีโอ", youtube && youtube.fields.title === "ชื่อคลิป" && youtube.fields.privacyStatus === "public" && youtube.fields.user === "test-profile" && /^<file/.test(youtube.fields.video || ""), youtube && JSON.stringify(youtube.fields));
+const facebook = (uploads.find((r) => r.fields["platform[]"] === "facebook") || {}).fields || {};
+check("Upload-Post: Facebook ส่งเป็น Reels พร้อม page id และแคปชัน", facebook.facebook_page_id === "test-page" && facebook.facebook_media_type === "REELS" && facebook.video_state === "PUBLISHED" && facebook.facebook_description === "แคปชัน FB" && /^<file/.test(facebook.video || ""), JSON.stringify(facebook));
 check("Upload-Post: ใส่ Idempotency-Key ตาม attempts", youtube && youtube.headers["idempotency-key"] === "VID-DUE-yt-1");
-check("Upload-Post: ถามสถานะซ้ำจนรู้ผล", requests.filter((r) => r.path === "/api/uploadposts/status").length >= 6);
+check("Upload-Post: ถามสถานะซ้ำจนรู้ผล", requests.filter((r) => r.path === "/api/uploadposts/status").length >= 8);
 
 // ---------- Error handler ----------
 const errorHandler = loadExecution("vpErrorHandler01.json");

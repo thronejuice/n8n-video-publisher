@@ -1,1 +1,1 @@
-id,drive_file_id,file_name,brief,publish_at,yt,ig,tt,status,yt_title,yt_description,ig_caption,tt_caption,yt_url,ig_url,tt_url,attempts,error,updated_at
+id,drive_file_id,file_name,brief,publish_at,yt,ig,tt,fb,status,yt_title,yt_description,ig_caption,tt_caption,fb_caption,yt_url,ig_url,tt_url,fb_url,attempts,error,updated_at
