@@ -28,9 +28,7 @@ function newQueueRow(file, nowMs) {
   row.id = makeRowId(file.id, nowMs);
   row.drive_file_id = file.id;
   row.file_name = text(file.name);
-  row.yt = true;
-  row.ig = true;
-  row.tt = true;
+  for (const key of PLATFORM_KEYS) row[key] = true;
   row.status = STATUS.NEW;
   row.attempts = 0;
   row.updated_at = formatBangkok(nowMs);

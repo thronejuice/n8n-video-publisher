@@ -1,6 +1,6 @@
 # n8n-video-publisher
 
-ระบบโพสต์คลิปสั้นแนวตั้ง (9:16) **คลิปเดียวไปที่ YouTube Shorts, Instagram Reels และ TikTok** ด้วย n8n ที่รันบนเครื่อง Ubuntu ของคุณเอง
+ระบบโพสต์คลิปสั้นแนวตั้ง (9:16) **คลิปเดียวไปที่ YouTube Shorts, Instagram Reels, TikTok และ Facebook Reels** ด้วย n8n ที่รันบนเครื่อง Ubuntu ของคุณเอง
 
 - วางไฟล์วิดีโอในโฟลเดอร์ Google Drive แล้วระบบจะสร้างแถวในชีตให้
 - กรอกบรีฟ แล้ว Claude จะเขียนแคปชันภาษาไทยแยกตามแพลตฟอร์ม
@@ -17,7 +17,7 @@
 | --- | --- |
 | เครื่อง Ubuntu ที่เปิดไว้ตลอด พร้อม Docker Engine และ Docker Compose | รัน n8n |
 | บัญชี Google | Google Sheets (คิวงาน) และ Google Drive (เก็บไฟล์) |
-| บัญชี [Upload-Post](https://upload-post.com) ที่ผูก YouTube, Instagram (Business หรือ Creator) และ TikTok ไว้ใน profile เดียวกัน | โพสต์คลิป |
+| บัญชี [Upload-Post](https://upload-post.com) ที่ผูก YouTube, Instagram (Business หรือ Creator), TikTok และ Facebook (ต้องมี Page) ไว้ใน profile เดียวกัน | โพสต์คลิป |
 | API key ของ Anthropic (Claude) | เขียนแคปชัน |
 | Telegram bot | แจ้งเตือน |
 
@@ -57,7 +57,7 @@ openssl rand -hex 32
 2. แท็บ `queue`: วางหัวคอลัมน์จาก [sheets/queue-header.csv](sheets/queue-header.csv) ลงในแถวแรก
 3. แท็บ `settings`: นำเข้า [sheets/settings.csv](sheets/settings.csv) (File → Import → Upload → Replace current sheet) แล้วแก้คอลัมน์ `value` ตามต้องการ
 4. ตั้งเขตเวลาของชีตเป็น **(GMT+07:00) Bangkok** ที่ File → Settings ขั้นตอนนี้สำคัญ เพราะระบบอ่าน `publish_at` ตามเขตเวลาของชีต
-5. เลือกคอลัมน์ `yt`, `ig` และ `tt` แล้วเปลี่ยนเป็นช่องติ๊กที่ Insert → Checkbox
+5. เลือกคอลัมน์ `yt`, `ig`, `tt` และ `fb` แล้วเปลี่ยนเป็นช่องติ๊กที่ Insert → Checkbox
 6. ใน Google Drive สร้าง 3 โฟลเดอร์:
    - `inbox` สำหรับวางคลิปใหม่
    - `posted` ระบบจะย้ายคลิปที่โพสต์ครบแล้วมาไว้ที่นี่ แยกตามเดือน
@@ -69,9 +69,10 @@ openssl rand -hex 32
 ### 4. เตรียม Upload-Post และ Telegram
 
 - **Upload-Post**:
-  1. สร้าง profile แล้วเชื่อม YouTube, Instagram และ TikTok เข้ากับ profile นั้น
+  1. สร้าง profile แล้วเชื่อม YouTube, Instagram, TikTok และ Facebook เข้ากับ profile นั้น
   2. ใส่ชื่อ profile ใน `UPLOAD_POST_USER`
-  3. สร้าง API key ใน dashboard แล้วเก็บไว้ใช้ในขั้นตอนที่ 6
+  3. ใส่ ID ของ Facebook Page ใน `FACEBOOK_PAGE_ID` ระบบโพสต์ลง Page เท่านั้น ไม่โพสต์ลงโปรไฟล์ส่วนตัว ถ้าปักหมุด Page ไว้ใน profile ของ Upload-Post คลิปจะไปที่ Page นั้นแทนค่านี้
+  4. สร้าง API key ใน dashboard แล้วเก็บไว้ใช้ในขั้นตอนที่ 6
 - **Telegram**:
   1. คุยกับ [@BotFather](https://t.me/BotFather) เพื่อสร้าง bot แล้วเก็บ token ไว้
   2. ส่งข้อความหา bot ของคุณ 1 ข้อความ
@@ -126,6 +127,7 @@ docker compose exec n8n n8n import:workflow --separate --input=/import
 3. เตรียมโพสต์ทดสอบในแถวนั้น:
    - ติ๊กไว้แค่ 1 แพลตฟอร์มก่อน
    - ถ้าทดสอบ YouTube ให้ตั้ง `yt_privacy` เป็น `private` ในแท็บ `settings`
+   - ถ้าทดสอบ Facebook ให้ตั้ง `fb_video_state` เป็น `DRAFT` คลิปจะเป็นฉบับร่างใน Page
    - ตั้ง `publish_at` เป็นเวลาที่ผ่านไปแล้ว และเปลี่ยนสถานะเป็น `ready`
    - รัน **3 · Publisher**
 4. เมื่อทุกอย่างถูกต้องแล้ว ให้กด **Publish** (เปิดใช้งาน) ครบทั้ง 5 workflow โดยเริ่มจาก workflow 4 ถ้าไม่ Publish workflow 4 n8n จะไม่ส่งแจ้งเตือนเมื่อ workflow อื่นพัง
@@ -154,10 +156,10 @@ Intake และ Caption ทำงานทุก 5 นาที Publisher ต�
 | --- | --- | --- |
 | `brief` | ✅ | คลิปเกี่ยวกับอะไรและอยากเน้นอะไร ยิ่งละเอียด แคปชันยิ่งตรง |
 | `publish_at` | ✅ | เวลาไทยในรูปแบบ `2026-12-25 18:00` |
-| `yt` `ig` `tt` | ✅ | ติ๊กแพลตฟอร์มที่จะโพสต์ (ค่าเริ่มต้นคือติ๊กครบทั้ง 3) |
+| `yt` `ig` `tt` `fb` | ✅ | ติ๊กแพลตฟอร์มที่จะโพสต์ (ค่าเริ่มต้นคือติ๊กครบทั้ง 4) |
 | `status` | ✅ เฉพาะการเปลี่ยนเป็น `ready` | `new` → `review` → `ready` → `posting` → `done` / `partial` / `failed` |
-| `yt_title` … `tt_caption` | แก้ได้ | แคปชันที่ AI เขียน แก้ได้ก่อนตั้ง `ready` |
-| `yt_url` `ig_url` `tt_url` | ❌ | ลิงก์โพสต์ ระบบจะไม่โพสต์ซ้ำในแพลตฟอร์มที่มีลิงก์แล้ว |
+| `yt_title` … `fb_caption` | แก้ได้ | แคปชันที่ AI เขียน แก้ได้ก่อนตั้ง `ready` |
+| `yt_url` `ig_url` `tt_url` `fb_url` | ❌ | ลิงก์โพสต์ ระบบจะไม่โพสต์ซ้ำในแพลตฟอร์มที่มีลิงก์แล้ว |
 | `attempts` `error` `updated_at` | ❌ | จำนวนครั้งที่ลอง ข้อผิดพลาดล่าสุด และเวลาที่อัปเดตล่าสุด |
 
 - **โพสต์ไม่ครบ**:
@@ -203,5 +205,6 @@ npm test && npm run build
 ## ข้อจำกัดที่ควรรู้
 
 - **รูปแบบผลลัพธ์ของ Upload-Post**: ฟิลด์ที่ส่งไปตรวจกับ SDK ทางการแล้ว แต่ยังไม่ได้ทดสอบกับบัญชีจริง ส่วนรูปแบบคำตอบของ endpoint สถานะไม่มีเอกสารละเอียด ระบบจึงอ่านแบบยืดหยุ่น ถ้าลิงก์ในชีตขึ้นต้นด้วย `upload-post:` บ่อย แปลว่าควรปรับฟังก์ชัน `findPlatformResult` ใน `src/lib/publish.js`
+- **Facebook**: คลิปที่ยาวเกิน 90 วินาทีจะขึ้นเป็นวิดีโอธรรมดาของ Page ไม่ใช่ Reel เอกสารของ Upload-Post ไม่ได้บอกว่าฟิลด์ไหนเป็นแคปชันที่คนเห็น ระบบจึงส่งทั้ง `title` (ตัดที่ 255 ตัวอักษร) และ `facebook_description` (แคปชันเต็ม) ให้ตรวจแคปชันในโพสต์แรก
 - **Claude**: ใช้ `claude-sonnet-5-5` และเปิด server-side fallback ไว้ ถ้าคำขอถูกปฏิเสธ (refusal) API จะส่งต่อให้โมเดลสำรองเอง ถ้าไม่ต้องการ ให้ลบ `fallbacks` และ header `anthropic-beta` ออกจาก `scripts/build-workflows.mjs`
 - **ยังไม่ได้ทดสอบกับบริการจริง**: ทดสอบแล้วด้วย unit test และ n8n จริงที่ต่อกับ mock server แต่ยังไม่ได้ยิง Google, Telegram, Upload-Post หรือ Anthropic จริง ส่วน workflow 4 (Error handler) และ 5 (Backup) ทดสอบบน n8n 2.50.16 แล้ว แต่ยังไม่ได้รันบน 3.6.8 ให้ทดสอบตามขั้นตอนที่ 8 ก่อนเปิดใช้งาน

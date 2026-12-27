@@ -11,6 +11,7 @@ tt_privacy,PUBLIC_TO_EVERYONE,PUBLIC_TO_EVERYONE / MUTUAL_FOLLOW_FRIENDS / FOLLO
 tt_disable_comment,FALSE,ปิดคอมเมนต์ TikTok
 tt_disable_duet,FALSE,ปิด Duet
 tt_disable_stitch,FALSE,ปิด Stitch
+fb_video_state,PUBLISHED,PUBLISHED / DRAFT (ฉบับร่าง ใช้ตอนทดสอบ)
 max_attempts,3,จำนวนครั้งที่ลองโพสต์ก่อนยอมแพ้
 poll_timeout_minutes,20,เวลารอผลสูงสุดต่อแพลตฟอร์ม (นาที)
-stuck_minutes,120,ถ้าค้างสถานะ posting นานกว่านี้จะถูกตั้งเป็น failed ต้องมากกว่า 3 × poll_timeout_minutes
+stuck_minutes,150,ถ้าค้างสถานะ posting นานกว่านี้จะถูกตั้งเป็น failed ต้องมากกว่า 4 × (10 + poll_timeout_minutes)

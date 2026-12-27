@@ -1,5 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
 const c = require("../src/lib/common.js");
 
 // 2026-12-25 18:00 เวลาไทย = 11:00 UTC
@@ -55,4 +57,9 @@ test("parseSettings แปลงแถว key/value และ settingBool มี
   assert.equal(c.settingBool(settings, "ig_share_to_feed", true), true);
   assert.equal(c.settingNumber({ max_attempts: "5" }, "max_attempts", 3), 5);
   assert.equal(c.settingNumber({ max_attempts: "abc" }, "max_attempts", 3), 3);
+});
+
+test("หัวคอลัมน์ใน queue-header.csv ตรงกับ QUEUE_COLUMNS", () => {
+  const header = readFileSync(join(__dirname, "../sheets/queue-header.csv"), "utf8").trim();
+  assert.deepEqual(header.split(","), c.QUEUE_COLUMNS);
 });

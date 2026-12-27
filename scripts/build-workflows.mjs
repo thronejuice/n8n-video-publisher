@@ -304,7 +304,7 @@ return $input.all().map((item, index) => {
 
 // ---------- 3. Publisher ----------
 
-function uploadNode(wf, name, platform, fieldNames, position) {
+function uploadNode(wf, name, platform, fieldNames, position, extraFields = []) {
   const formFields = fieldNames.map((field) => ({
     parameterType: "formData",
     name: field,
@@ -330,6 +330,7 @@ function uploadNode(wf, name, platform, fieldNames, position) {
           { parameterType: "formData", name: "platform[]", value: platform },
           { parameterType: "formData", name: "async_upload", value: "true" },
           ...formFields,
+          ...extraFields,
         ],
       },
       options: { timeout: UPLOAD_TIMEOUT_MS, response: { response: { neverError: true } } },
@@ -355,7 +356,7 @@ const settings = ${SETTINGS_FROM("อ่านชีต settings")};
 const rows = ${ROWS_FROM("อ่านชีต queue")};
 const now = Date.now();
 const { invalid } = findDueRow(rows, now);
-const stuck = findStuckRows(rows, now, settingNumber(settings, "stuck_minutes", 120));
+const stuck = findStuckRows(rows, now, settingNumber(settings, "stuck_minutes", 150));
 return problemRowUpdates(invalid, stuck, now).map((update) => ({ json: update }));
 `,
     [660, 0],
@@ -471,10 +472,13 @@ return platforms.map((key) => ({ json: buildUploadJob(key, lockedRow, settings),
 
   // --- วนทีละแพลตฟอร์ม ---
   const loop = wf.add("ทีละแพลตฟอร์ม", "n8n-nodes-base.splitInBatches", 3, { options: {} }, [1980, 300]);
-  const route = addSwitch(wf, "แพลตฟอร์มไหน", 3, '({ yt: 0, ig: 1, tt: 2 })[$json.key]', [2200, 400]);
+  const route = addSwitch(wf, "แพลตฟอร์มไหน", 4, '({ yt: 0, ig: 1, tt: 2, fb: 3 })[$json.key]', [2200, 400]);
   const uploadYt = uploadNode(wf, "ส่ง YouTube", "youtube", ["title", "description", "privacyStatus", "selfDeclaredMadeForKids", "categoryId"], [2420, 250]);
   const uploadIg = uploadNode(wf, "ส่ง Instagram", "instagram", ["title", "media_type", "share_to_feed"], [2420, 400]);
   const uploadTt = uploadNode(wf, "ส่ง TikTok", "tiktok", ["title", "privacy_level", "disable_comment", "disable_duet", "disable_stitch"], [2420, 550]);
+  const uploadFb = uploadNode(wf, "ส่ง Facebook", "facebook", ["title", "facebook_description", "facebook_media_type", "video_state"], [2420, 700], [
+    { parameterType: "formData", name: "facebook_page_id", value: ENV("FACEBOOK_PAGE_ID") },
+  ]);
   const checkUpload = addCode(
     wf,
     "อ่านผลการส่ง",
@@ -531,7 +535,8 @@ return [{ json: { key: started.key, platform: started.platform, startedAt: start
   wf.connect(route, uploadYt, 0);
   wf.connect(route, uploadIg, 1);
   wf.connect(route, uploadTt, 2);
-  for (const upload of [uploadYt, uploadIg, uploadTt]) wf.connect(upload, checkUpload);
+  wf.connect(route, uploadFb, 3);
+  for (const upload of [uploadYt, uploadIg, uploadTt, uploadFb]) wf.connect(upload, checkUpload);
   wf.connect(checkUpload, finished);
   wf.connect(finished, loop, 0);
   wf.connect(finished, wait, 1);

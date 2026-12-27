@@ -4,8 +4,8 @@ if (typeof module !== "undefined" && typeof STATUS === "undefined") {
 }
 
 const DEFAULT_MAX_ATTEMPTS = 3;
-// ต้องนานกว่าเวลารอผลสูงสุดของทั้ง 3 แพลตฟอร์มรวมกัน (3 × poll_timeout_minutes) ไม่งั้นจะจับแถวที่ยังทำงานอยู่
-const DEFAULT_STUCK_MINUTES = 120;
+// ต้องนานกว่าเวลาส่งไฟล์และรอผลของทั้ง 4 แพลตฟอร์มรวมกัน (4 × (10 + poll_timeout_minutes)) ไม่งั้นจะจับแถวที่ยังทำงานอยู่
+const DEFAULT_STUCK_MINUTES = 150;
 const DEFAULT_POLL_TIMEOUT_MINUTES = 20;
 // url ที่ขึ้นต้นด้วยค่านี้ = โพสต์แล้วแต่ Upload-Post ไม่ส่งลิงก์กลับมา (ใส่ไว้กันการโพสต์ซ้ำ)
 const PLACEHOLDER_URL_PREFIX = "upload-post:";
@@ -53,6 +53,7 @@ const REQUIRED_TEXT_BY_PLATFORM = {
   yt: ["yt_title", "yt_description"],
   ig: ["ig_caption"],
   tt: ["tt_caption"],
+  fb: ["fb_caption"],
 };
 
 function validateForPublish(row, platformKeys) {
@@ -123,7 +124,19 @@ function tiktokFields(row, settings) {
   };
 }
 
-const FIELD_BUILDERS = { yt: youtubeFields, ig: instagramFields, tt: tiktokFields };
+// ชื่อ Reel บน Facebook ยาวได้ไม่เกิน 255 ตัวอักษร ส่วนแคปชันเต็มอยู่ใน facebook_description
+const FACEBOOK_TITLE_MAX = 255;
+
+function facebookFields(row, settings) {
+  return {
+    title: truncateChars(row.fb_caption, FACEBOOK_TITLE_MAX),
+    facebook_description: text(row.fb_caption),
+    facebook_media_type: "REELS",
+    video_state: settings.fb_video_state || "PUBLISHED",
+  };
+}
+
+const FIELD_BUILDERS = { yt: youtubeFields, ig: instagramFields, tt: tiktokFields, fb: facebookFields };
 
 // 1 item ต่อ 1 แพลตฟอร์ม เพื่อให้แต่ละแพลตฟอร์มสำเร็จหรือล้มเหลวแยกกันได้
 function buildUploadJob(key, row, settings) {

@@ -17,8 +17,9 @@ test("buildNewRows สร้างแถวเฉพาะวิดีโอท�
   assert.equal(rows[0].id, "VID-20261221-bbb222");
   assert.equal(rows[0].status, "new");
   assert.equal(rows[0].yt, true);
+  assert.equal(rows[0].fb, true);
   assert.equal(rows[0].updated_at, "2026-12-21 10:00");
-  assert.equal(Object.keys(rows[0]).length, 19);
+  assert.equal(Object.keys(rows[0]).length, 22);
 });
 
 test("selectRowsForCaption เลือกเฉพาะ new ที่มีบรีฟ และจำกัดจำนวน", () => {
@@ -58,6 +59,7 @@ const GOOD_RESPONSE = {
         yt_description: "รีวิวกาแฟ",
         ig_caption: "ลองแล้ว #กาแฟ",
         tt_caption: "กาแฟดี #กาแฟ",
+        fb_caption: "ใครชอบกาแฟบ้าง #กาแฟ",
       }),
     },
   ],
