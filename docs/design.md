@@ -125,6 +125,8 @@ new ──(Caption สำเร็จ)──► review ──(ผู้ใช้
 
 เมื่อ workflow ใดพังโดยไม่ได้จัดการ (เช่น token Google หมดอายุ) workflow นี้จะส่งชื่อ workflow, node และข้อความผิดพลาดไปที่ Telegram
 
+ต้อง Publish workflow นี้ด้วย n8n ไม่รัน error workflow ที่ยังไม่ Publish และบันทึกไว้ใน log เท่านั้น (ทดสอบแล้วบน 2.50.16)
+
 ### 4.5 Backup (อาทิตย์ 03:00)
 
 ดึงทุก workflow ผ่าน n8n API แล้วอัปโหลดเป็นไฟล์ JSON ไปที่ `backups` ไฟล์นี้ไม่มีค่า secret ของ credentials เพราะ n8n เก็บแยกและเข้ารหัสด้วย `N8N_ENCRYPTION_KEY`
@@ -160,14 +162,15 @@ new ──(Caption สำเร็จ)──► review ──(ผู้ใช้
 
 | ระดับ | ทดสอบอะไร | ผล |
 | --- | --- | --- |
-| Unit (`npm test`) | อ่านเวลาไทย, การกันแถวซ้ำ, request/response ของ Claude, การเลือกแถว, ฟิลด์ Upload-Post, การสรุปสถานะ | 30/30 ผ่าน |
-| E2E (`test/e2e/run.sh`) | รัน workflow 1–3 ใน n8n จริง โดยแทน Google/Telegram ด้วยข้อมูลจำลอง และแทน Upload-Post/Anthropic ด้วย mock server | 28/28 ผ่าน ทั้งบน n8n 2.50.16 และ Docker `n8nio/n8n:3.6.8` |
+| Unit (`npm test`) | อ่านเวลาไทย, การกันแถวซ้ำ, request/response ของ Claude, การเลือกแถว, ฟิลด์ Upload-Post, การสรุปสถานะ, ข้อความแจ้งเมื่อ workflow พัง | 33/33 ผ่าน |
+| E2E (`test/e2e/run.sh`) | รัน workflow 1–5 ใน n8n จริง โดยแทน Google/Telegram/n8n API ด้วยข้อมูลจำลอง และแทน Upload-Post/Anthropic ด้วย mock server | 33/33 ผ่านบน n8n 2.50.16 ส่วน Docker `n8nio/n8n:3.6.8` ทดสอบแค่ workflow 1–3 (28/28 ผ่าน) |
 | Docker Compose | `docker compose up` ด้วยไฟล์จริง, import, ผูก credential ตามชื่อ, เปิด editor | ผ่าน |
 
 **ยังไม่ได้ทดสอบ**:
 
 - การเรียกบริการจริง (Google, Telegram, Upload-Post, Anthropic)
-- workflow 4 และ 5
+- workflow 4 และ 5 บน n8n 3.6.8
+- การดึง workflow ผ่าน n8n API จริงใน workflow 5
 - รูปแบบผลลัพธ์จริงของ endpoint สถานะของ Upload-Post
 
 ทั้งหมดนี้ให้ทดสอบตามขั้นตอนที่ 8 ใน README ก่อนเปิดใช้งาน

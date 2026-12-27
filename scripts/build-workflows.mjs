@@ -641,18 +641,7 @@ function buildErrorHandler() {
     wf,
     "เขียนข้อความแจ้ง",
     ["common.js", "notify.js"],
-    `
-const { execution = {}, workflow = {} } = $input.first().json;
-const error = execution.error || {};
-const lines = [
-  "🚨 workflow ทำงานผิดพลาด",
-  \`workflow: \${workflow.name || "-"}\`,
-  \`node: \${execution.lastNodeExecuted || "-"}\`,
-  \`ข้อความ: \${error.message || "-"}\`,
-  execution.url ? \`ดูรายละเอียด: \${execution.url}\` : "",
-].filter(Boolean);
-${telegramText('lines.join("\\n")')}
-`,
+    telegramText("errorMessage($input.first().json)"),
     [220, 0],
   );
   const notify = addTelegram(wf, "แจ้ง Telegram", [440, 0]);
