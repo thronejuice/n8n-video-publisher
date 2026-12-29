@@ -58,6 +58,18 @@ ensure_env() {
   info "✅ สร้าง .env และกุญแจเข้ารหัสแล้ว: จดค่า N8N_ENCRYPTION_KEY ใน $ROOT/.env เก็บไว้ในที่ปลอดภัย"
 }
 
+# docker-compose.yml ตั้งชื่อ container ว่า n8n ถ้ามีชื่อนี้จากที่อื่นอยู่แล้ว compose จะเริ่มไม่ได้
+ensure_name_free() {
+  local existing own
+  existing="$(docker_cmd container inspect -f '{{.Id}}' n8n 2>/dev/null)" || return 0
+  own="$(docker_cmd compose ps -aq n8n)"
+  if [ "$existing" = "$own" ]; then return; fi
+  fail "มี container ชื่อ n8n ที่ไม่ได้มาจากโปรเจกต์นี้อยู่แล้ว สคริปต์ยังไม่ได้แตะมัน
+   ให้หยุดและเปลี่ยนชื่อตัวเดิม (ข้อมูลเดิมไม่หาย) แล้วรันสคริปต์นี้ใหม่:
+     docker stop n8n && docker rename n8n n8n-old
+   n8n ตัวใหม่จะเริ่มจากข้อมูลเปล่า และเปิดพร้อมตัวเดิมไม่ได้ถ้าใช้ port 5678 เหมือนกัน"
+}
+
 wait_for_n8n() {
   info "รอ n8n เริ่มทำงาน..."
   for _ in $(seq 1 60); do
@@ -73,6 +85,7 @@ wait_for_n8n() {
 
 ensure_docker
 ensure_env
+ensure_name_free
 info "เปิด n8n"
 docker_cmd compose up -d
 wait_for_n8n
