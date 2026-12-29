@@ -109,7 +109,7 @@ workflow อ้างถึง credential ด้วยชื่อ ถ้าส�
 | `Telegram account` | Telegram API | token จาก BotFather |
 | `Anthropic API key` | Header Auth | Name: `x-api-key`, Value: API key ของ Anthropic |
 | `Upload-Post API key` | Header Auth | Name: `Authorization`, Value: `Apikey <API key ของคุณ>` |
-| `n8n account` | n8n API | API key จาก Settings → n8n API, Base URL: `http://localhost:5678/api/v1` |
+| `n8n account` | n8n API | API key จาก Settings → n8n API, Base URL: `http://127.0.0.1:5678/api/v1` (ห้ามใช้ `localhost` เพราะ n8n จะต่อผ่าน IPv6 แล้วเชื่อมไม่ได้) |
 
 **สร้าง Google OAuth client** (ใช้ชุดเดียวกันทั้ง Sheets และ Drive)
 
